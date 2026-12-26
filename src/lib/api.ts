@@ -1,0 +1,296 @@
+import { DEFAULT_ENDPOINT, DEFAULT_IMAGE_MODEL, DEFAULT_TEXT_MODEL } from '../constants';
+import type { ApiConfig, DraftContent, ImagePrompt, ModelCatalog } from '../types';
+
+export class ApiError extends Error {
+  status?: number;
+  body?: string;
+  url?: string;
+  constructor(message: string, opts: { status?: number; body?: string; url?: string } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    Object.assign(this, opts);
+  }
+}
+
+type Resource = 'chat/completions' | 'images/generations' | 'models';
+const KNOWN_SUFFIXES: Resource[] = ['chat/completions', 'images/generations', 'models'];
+
+/** 将用户填写的 Base URL（可带或不带 /v1、可直接是某个具体接口）规范化为目标接口地址 */
+export function joinApiEndpoint(endpoint: string | undefined, resource: Resource): string {
+  let base = (endpoint || DEFAULT_ENDPOINT).trim().replace(/\/+$/, '');
+  for (const suffix of KNOWN_SUFFIXES) {
+    if (base.endsWith('/' + suffix)) {
+      base = base.slice(0, -(suffix.length + 1));
+      break;
+    }
+  }
+  if (/\/v\d+(beta)?$/i.test(base)) return `${base}/${resource}`;
+  return `${base}/v1/${resource}`;
+}
+
+export const isApiReady = (api: ApiConfig) => api.enabled && !!api.key.trim() && !!api.endpoint.trim();
+
+const IMG_MODEL_REGEX =
+  /image|flux|dall-?e|imagen|midjourney|\bmj\b|ideogram|recraft|kolors|\bsd\b|sdxl|stable-diffusion|cogview|wanx|seedream|jimeng|kling/i;
+
+export function classifyModels(ids: string[]): ModelCatalog {
+  const all = [...new Set(ids)].sort();
+  const image = all.filter((id) => IMG_MODEL_REGEX.test(id));
+  const text = all.filter((id) => !IMG_MODEL_REGEX.test(id));
+  return { all, image, text: text.length ? text : all };
+}
+
+/** 判断报错是否与模型不可用相关 */
+export function isModelError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 404) return true;
+  const text = `${err.body || ''} ${err.message}`;
+  return /model_not_found|model[^a-z]*(not|does not|is not)[^a-z]*(found|exist|available|support)|invalid model|无可用渠道|模型不存在|不支持该模型/i.test(
+    text,
+  );
+}
+
+function withTimeout(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new DOMException('请求超时', 'TimeoutError')), ms);
+  const onAbort = () => ctrl.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) ctrl.abort(signal.reason);
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+async function requestJson<T>(
+  url: string,
+  init: RequestInit & { timeoutMs: number; useProxy?: boolean },
+): Promise<T> {
+  const { timeoutMs, signal, useProxy, ...rest } = init;
+  const t = withTimeout(signal ?? undefined, timeoutMs);
+  let res: Response;
+  const actualUrl = useProxy ? '/api/ai/proxy' : url;
+  const actualInit: RequestInit = useProxy
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: t.signal,
+        body: JSON.stringify({
+          targetUrl: url,
+          method: rest.method || 'GET',
+          headers: rest.headers || {},
+          payload: typeof rest.body === 'string' ? JSON.parse(rest.body) : undefined,
+        }),
+      }
+    : { ...rest, signal: t.signal };
+
+  try {
+    res = await fetch(actualUrl, actualInit);
+  } catch (e) {
+    t.cleanup();
+    if (t.signal.aborted) {
+      const reason = t.signal.reason;
+      if (reason instanceof DOMException && reason.name === 'TimeoutError') {
+        throw new ApiError(`请求超时（${Math.round(timeoutMs / 1000)}s）`, { url });
+      }
+      throw new DOMException('已取消', 'AbortError');
+    }
+    throw new ApiError(
+      useProxy
+        ? `本地代理请求失败，请确认已运行 npm run server：${(e as Error).message}`
+        : `网络请求失败，可能是跨域（CORS）限制或地址不可达：${(e as Error).message}`,
+      { url },
+    );
+  }
+  try {
+    if (!res.ok) {
+      const body = (await res.text().catch(() => '')).trim().slice(0, 300);
+      throw new ApiError(`HTTP ${res.status}${body ? ' | ' + body.slice(0, 160) : ''}`, { status: res.status, body, url });
+    }
+    return (await res.json()) as T;
+  } finally {
+    t.cleanup();
+  }
+}
+
+const authHeaders = (key: string) => ({
+  'Content-Type': 'application/json',
+  Authorization: `Bearer ${key.trim()}`,
+});
+
+export async function fetchModels(
+  api: Pick<ApiConfig, 'endpoint' | 'key' | 'useProxy'>,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  if (!api.key.trim()) throw new ApiError('请先填写 API Key');
+  const url = joinApiEndpoint(api.endpoint, 'models');
+  const json = await requestJson<{ data?: Array<{ id?: string }> }>(url, {
+    method: 'GET',
+    headers: authHeaders(api.key),
+    signal,
+    timeoutMs: 20_000,
+    useProxy: api.useProxy,
+  });
+  const ids = Array.isArray(json?.data) ? json.data.map((m) => m?.id).filter((x): x is string => !!x) : [];
+  if (!ids.length) throw new ApiError('接口未返回可用模型列表', { url });
+  return ids;
+}
+
+/** 从模型回复中提取 JSON（兼容 ```json 代码块与前后多余文字） */
+export function extractJson(raw: string): unknown {
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1] : raw;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end <= start) throw new ApiError('模型返回内容不是 JSON 格式');
+  try {
+    return JSON.parse(candidate.slice(start, end + 1));
+  } catch {
+    throw new ApiError('模型返回的 JSON 无法解析，请重试或更换模型');
+  }
+}
+
+/** 校验并规范化模型返回结构 */
+export function normalizeDraftContent(input: unknown): DraftContent {
+  if (!input || typeof input !== 'object') throw new ApiError('返回内容为空');
+  const o = input as Record<string, unknown>;
+  const titles = Array.isArray(o.titles) ? o.titles.map((t) => String(t ?? '').trim()).filter(Boolean) : [];
+  const article = typeof o.article === 'string' ? o.article.replace(/\r\n/g, '\n').trim() : '';
+  if (!article) throw new ApiError('返回内容缺少正文 article 字段');
+  const imagePrompts: ImagePrompt[] = Array.isArray(o.imagePrompts)
+    ? o.imagePrompts
+        .map((p, i) => {
+          if (typeof p === 'string') return { label: `配图 ${i + 1}`, text: p };
+          const r = (p || {}) as Record<string, unknown>;
+          return { label: String(r.label || `配图 ${i + 1}`), text: String(r.text || r.prompt || '') };
+        })
+        .filter((p) => p.text.trim())
+    : [];
+  return {
+    titles: titles.length ? titles.slice(0, 5) : ['未命名爆款推文'],
+    summary: typeof o.summary === 'string' ? o.summary.trim() : '',
+    article,
+    imagePrompts,
+  };
+}
+
+export async function chatGenerate(
+  api: ApiConfig,
+  systemPrompt: string,
+  userPrompt: string,
+  opts: { signal?: AbortSignal; timeoutMs: number },
+): Promise<DraftContent> {
+  const url = joinApiEndpoint(api.endpoint, 'chat/completions');
+  const data = await requestJson<{ choices?: Array<{ message?: { content?: string } }> }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({
+      model: api.model.trim() || DEFAULT_TEXT_MODEL,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      temperature: 0.75,
+    }),
+  });
+  const raw = data?.choices?.[0]?.message?.content || '';
+  if (!raw.trim()) throw new ApiError('模型未返回内容', { url });
+  return normalizeDraftContent(extractJson(raw));
+}
+
+export async function generateImage(
+  api: ApiConfig,
+  prompt: string,
+  size: string,
+  opts: { signal?: AbortSignal; timeoutMs: number },
+): Promise<string> {
+  const url = joinApiEndpoint(api.endpoint, 'images/generations');
+  const data = await requestJson<{ data?: Array<{ url?: string; b64_json?: string }> }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({ model: api.imageModel.trim() || DEFAULT_IMAGE_MODEL, prompt, n: 1, size }),
+  });
+  const first = data?.data?.[0];
+  const img = first?.url || (first?.b64_json ? `data:image/png;base64,${first.b64_json}` : '');
+  if (!img) throw new ApiError('接口未返回图片数据', { url });
+  return img;
+}
+
+/** 调用 LLM 仅润色正文（返回纯 Markdown） */
+export async function chatPolishArticle(
+  api: ApiConfig,
+  article: string,
+  instruction: string,
+  opts: { signal?: AbortSignal; timeoutMs: number },
+): Promise<string> {
+  const url = joinApiEndpoint(api.endpoint, 'chat/completions');
+  const data = await requestJson<{ choices?: Array<{ message?: { content?: string } }> }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({
+      model: api.model.trim() || DEFAULT_TEXT_MODEL,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是资深猫宠公众号编辑。请按要求润色以下 Markdown 正文，直接输出改写后的 Markdown 正文，不要添加额外解释或代码块包裹，保留原有的图片标记 ![...](cat-img://...)。',
+        },
+        { role: 'user', content: `【润色要求】：${instruction}\n\n【原正文】：\n${article}` },
+      ],
+      temperature: 0.7,
+    }),
+  });
+  const raw = (data?.choices?.[0]?.message?.content || '').trim();
+  if (!raw) throw new ApiError('模型未返回润色结果', { url });
+  return raw.replace(/^```(?:markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
+}
+
+/** 调用 LLM 仅重生成 3 个爆款备选标题 */
+export async function chatRegenerateTitles(
+  api: ApiConfig,
+  topic: string,
+  summary: string,
+  opts: { signal?: AbortSignal; timeoutMs: number },
+): Promise<string[]> {
+  const url = joinApiEndpoint(api.endpoint, 'chat/completions');
+  const data = await requestJson<{ choices?: Array<{ message?: { content?: string } }> }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({
+      model: api.model.trim() || DEFAULT_TEXT_MODEL,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是猫宠公众号爆款标题专家。请严格返回 JSON 对象 {"titles":["标题1","标题2","标题3"]}，每个标题控制在 18-30 字之间，前 13 字含核心痛点或情绪词，禁止使用广告法极限词。',
+        },
+        { role: 'user', content: `选题：${topic}\n摘要：${summary}` },
+      ],
+      temperature: 0.85,
+    }),
+  });
+  const raw = data?.choices?.[0]?.message?.content || '';
+  const parsed = extractJson(raw) as { titles?: unknown };
+  const titles = Array.isArray(parsed?.titles)
+    ? parsed.titles.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : [];
+  if (!titles.length) throw new ApiError('模型未返回有效标题', { url });
+  return titles.slice(0, 3);
+}

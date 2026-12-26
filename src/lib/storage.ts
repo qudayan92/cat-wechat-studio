@@ -1,0 +1,32 @@
+export const STORAGE_KEYS = {
+  API: 'cat_wechat_studio_api_v2',
+  CHECKLIST: 'cat_wechat_studio_checklist_v2',
+  ACCOUNT: 'cat_wechat_studio_account_v2',
+  THEME: 'cat_wechat_studio_theme_v2',
+  DRAFT: 'cat_wechat_studio_draft_v2',
+  HISTORY: 'cat_wechat_studio_history_v2',
+  PROFILES: 'cat_wechat_studio_profiles_v2',
+  ACTIVE_PROFILE: 'cat_wechat_studio_active_profile_v2',
+  SAVED_TOPICS: 'cat_wechat_studio_saved_topics_v2',
+  LAYOUT: 'cat_wechat_studio_layout_v2',
+  WECHAT_CREDS: 'cat_wechat_studio_mp_creds_v2',
+  PLATFORM: 'cat_wechat_studio_platform_v2',
+} as const;
+
+export function loadStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveStorage<T>(key: string, value: T): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}

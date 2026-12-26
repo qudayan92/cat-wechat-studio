@@ -1,0 +1,373 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  /* 主题色：橘猫琥珀橙（Ginger Amber） */
+  --accent: #F08A3C;
+  --accent-hover: #F79A52;
+  --accent-soft: rgba(240, 138, 60, 0.14);
+  --accent-border: rgba(240, 138, 60, 0.36);
+
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html {
+  line-break: strict;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  background-color: #111215;
+  color: #F2F2F5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+/* 克制的 macOS 深空灰中性底布 */
+.ambient-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(75% 50% at 50% -12%, rgba(240, 138, 60, 0.045) 0%, rgba(240, 138, 60, 0) 70%),
+    linear-gradient(180deg, #16171C 0%, #101115 60%, #121318 100%);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Apple Frosted Glass Surfaces */
+.glass-panel {
+  background: rgba(30, 31, 37, 0.68);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
+    0 16px 40px -16px rgba(0, 0, 0, 0.5);
+}
+
+.glass-sheet {
+  background: rgba(28, 29, 35, 0.88);
+  backdrop-filter: blur(40px) saturate(180%);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 28px 72px -18px rgba(0, 0, 0, 0.72);
+}
+
+.glass-popover {
+  background: rgba(28, 29, 35, 0.94);
+  backdrop-filter: blur(40px) saturate(180%);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    0 20px 50px -12px rgba(0, 0, 0, 0.68);
+}
+
+.glass-subcard {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.glass-input {
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: background-color 160ms var(--ease-apple), border-color 160ms var(--ease-apple);
+}
+
+.glass-input:focus {
+  background: rgba(0, 0, 0, 0.34);
+  border-color: var(--accent-border);
+}
+
+/* Apple Segmented Control */
+.glass-segmented {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+.glass-thumb-active {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 2px 6px rgba(0, 0, 0, 0.28);
+  color: #FFFFFF;
+}
+
+.glass-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition:
+    background-color 150ms var(--ease-apple),
+    border-color 150ms var(--ease-apple),
+    color 150ms var(--ease-apple),
+    transform 120ms var(--ease-spring);
+}
+
+.glass-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.glass-btn:active {
+  transform: scale(0.975);
+}
+
+/* 主操作按钮：橘猫琥珀橙主题色 */
+.glass-cta-primary {
+  background: linear-gradient(180deg, #F5984E 0%, #E67D2E 100%);
+  color: #14100C;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+  transition:
+    filter 150ms var(--ease-apple),
+    transform 120ms var(--ease-spring);
+}
+
+.glass-cta-primary:hover {
+  filter: brightness(1.06);
+}
+
+.glass-cta-primary:active {
+  transform: scale(0.98);
+}
+
+/* 微信专用语义按钮：微信绿 */
+.glass-cta-wechat {
+  background: linear-gradient(180deg, #0FCF6A 0%, #07B458 100%);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 2px 8px rgba(0, 0, 0, 0.24);
+  transition:
+    filter 150ms var(--ease-apple),
+    transform 120ms var(--ease-spring);
+}
+
+.glass-cta-wechat:hover {
+  filter: brightness(1.06);
+}
+
+.glass-cta-wechat:active {
+  transform: scale(0.98);
+}
+
+/* 主题色选中芯片 */
+.accent-chip-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: #FAD0AA;
+}
+
+.hairline-t {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.hairline-b {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.studio-focus {
+  @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F08A3C]/55;
+}
+
+/* 微按压反馈通用类 */
+.micro-press {
+  transition:
+    background-color 150ms var(--ease-apple),
+    border-color 150ms var(--ease-apple),
+    color 150ms var(--ease-apple),
+    transform 120ms var(--ease-spring);
+}
+
+.micro-press:active {
+  transform: scale(0.975);
+}
+
+/* Paper Proof & iPhone Frame */
+.wechat-paper-bezel {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 6px;
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.65);
+}
+
+.wechat-phone-bezel {
+  background: rgba(38, 40, 48, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 10px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 28px 64px -18px rgba(0, 0, 0, 0.72);
+}
+
+[contenteditable="true"]:focus {
+  outline: 2px dashed rgba(240, 138, 60, 0.6);
+  outline-offset: 6px;
+  border-radius: 6px;
+}
+
+/* 微交互关键帧 */
+@keyframes panelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes articleRefresh {
+  from {
+    opacity: 0.45;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popCheck {
+  0% {
+    transform: scale(0.75);
+  }
+  60% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes hudPop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes backdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.panel-enter {
+  animation: panelEnter 0.2s var(--ease-spring) forwards;
+}
+
+.article-refresh {
+  animation: articleRefresh 0.24s var(--ease-apple) forwards;
+}
+
+.pop-check {
+  animation: popCheck 0.24s var(--ease-spring) forwards;
+}
+
+.toast-enter {
+  animation: hudPop 0.22s var(--ease-spring) forwards;
+}
+
+.modal-enter {
+  animation: modalEnter 0.22s var(--ease-spring) forwards;
+}
+
+.drawer-enter {
+  animation: drawerSlideIn 0.24s var(--ease-spring) forwards;
+}
+
+.backdrop-enter {
+  animation: backdropFade 0.18s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-enter,
+  .article-refresh,
+  .pop-check,
+  .toast-enter,
+  .modal-enter,
+  .drawer-enter,
+  .backdrop-enter {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
