@@ -24,12 +24,26 @@ export interface GeminiImageOptions {
   thinkingLevel: GeminiThinkingLevel;
 }
 
+export interface GeminiInlineImage {
+  mimeType: string;
+  data: string;
+}
+
 export interface GeminiImageRequest extends Partial<GeminiImageOptions> {
-  prompt: string;
+  prompt?: string;
   aspectRatio?: GeminiAspectRatio;
+  task?: 'UPSCALE' | 'SVG_LAYERING';
+  referenceImages?: GeminiInlineImage[];
   apiKey?: string;
   baseUrl?: string;
   timeoutMs?: number;
+}
+
+/** 将浏览器 data:image/...;base64,... 转为 Gemini 原生 inlineData 结构 */
+export function parseDataUrlToInlineData(dataUrl: string): GeminiInlineImage | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
 }
 
 export class GeminiImageClientError extends Error {
@@ -67,7 +81,7 @@ export function inferGeminiAspectRatio(label: string, idx: number): GeminiAspect
 export async function generateGeminiImage(
   req: GeminiImageRequest,
   signal?: AbortSignal,
-): Promise<{ imageUrl: string; text: string }> {
+): Promise<{ imageUrl: string; text: string; usageMetadata?: Record<string, unknown> | null }> {
   const timeoutMs = req.timeoutMs ?? 320_000;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new DOMException('请求超时', 'TimeoutError')), timeoutMs);
@@ -84,10 +98,12 @@ export async function generateGeminiImage(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt: req.prompt,
-        aspectRatio: req.aspectRatio || '1:1',
-        imageSize: req.imageSize || '1K',
+        aspectRatio: req.task === 'UPSCALE' ? undefined : req.aspectRatio || '1:1',
+        imageSize: req.imageSize || (req.task === 'UPSCALE' ? '2K' : '1K'),
         background: req.background || 'AUTO',
         thinkingLevel: req.thinkingLevel || 'MEDIUM',
+        task: req.task || undefined,
+        referenceImages: req.referenceImages?.length ? req.referenceImages : undefined,
         apiKey: req.apiKey || undefined,
         baseUrl: req.baseUrl || undefined,
         timeoutMs,
@@ -108,6 +124,7 @@ export async function generateGeminiImage(
       ok?: boolean;
       imageUrl?: string;
       text?: string;
+      usageMetadata?: Record<string, unknown> | null;
       error?: string;
       code?: string;
       retryable?: boolean;
@@ -119,7 +136,7 @@ export async function generateGeminiImage(
         retryable: data.retryable,
       });
     }
-    return { imageUrl: data.imageUrl, text: data.text || '' };
+    return { imageUrl: data.imageUrl, text: data.text || '', usageMetadata: data.usageMetadata ?? null };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);

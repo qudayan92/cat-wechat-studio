@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Activity,
   Check,
   CheckCircle2,
   CloudDownload,
@@ -34,6 +35,8 @@ import {
 } from '../constants';
 import { classifyModels, fetchModels } from '../lib/api';
 import { loadStorage, saveStorage, STORAGE_KEYS } from '../lib/storage';
+import { formatDateTime } from '../lib/text';
+import { formatCompactTokens, summarizeUsage } from '../lib/usage';
 import { checkBackendHealth, verifyWechatCredentials, type BackendHealth } from '../lib/wechatApi';
 import {
   downloadWorkspaceJson,
@@ -44,10 +47,11 @@ import {
 import { useStudioStore } from '../store/useStudioStore';
 import type { ApiConfig, ThemeKey } from '../types';
 
-type SettingsSection = 'api' | 'wechat' | 'prefs' | 'data';
+type SettingsSection = 'api' | 'usage' | 'wechat' | 'prefs' | 'data';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: typeof Cpu }> = [
   { id: 'api', label: 'API 与模型', icon: Cpu },
+  { id: 'usage', label: '消耗监控', icon: Activity },
   { id: 'wechat', label: '公众号配置', icon: Send },
   { id: 'prefs', label: '创作偏好', icon: Sliders },
   { id: 'data', label: '数据与备份', icon: Database },
@@ -58,11 +62,11 @@ export function SettingsTab() {
 
   return (
     <div className="p-5 space-y-5">
-      {/* 苹果风格分段导航栏：预留清晰扩展位 */}
+      {/* 苹果风格分段导航栏：预留清晰扩展位，自适应换行不截断 */}
       <div
         role="tablist"
         aria-label="设置分类"
-        className="grid grid-cols-4 gap-1 p-1 rounded-xl glass-segment"
+        className="flex flex-wrap gap-1 p-1 rounded-xl glass-segment"
       >
         {SECTIONS.map((item) => {
           const active = item.id === section;
@@ -74,7 +78,7 @@ export function SettingsTab() {
               role="tab"
               aria-selected={active}
               onClick={() => setSection(item.id)}
-              className={`studio-focus micro-press inline-flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs transition-colors ${
+              className={`studio-focus micro-press flex-1 min-w-[84px] inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs whitespace-nowrap transition-colors ${
                 active
                   ? 'glass-thumb-active font-medium text-white'
                   : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
@@ -84,7 +88,7 @@ export function SettingsTab() {
                 className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#F08A3C]' : 'text-zinc-400'}`}
                 strokeWidth={1.7}
               />
-              <span className="truncate">{item.label}</span>
+              <span>{item.label}</span>
             </button>
           );
         })}
@@ -92,6 +96,7 @@ export function SettingsTab() {
 
       <div key={section} className="panel-enter">
         {section === 'api' && <ApiSettingsSection />}
+        {section === 'usage' && <UsageSettingsSection />}
         {section === 'wechat' && <WechatSettingsSection />}
         {section === 'prefs' && <PrefsSettingsSection />}
         {section === 'data' && <DataSettingsSection />}
@@ -504,6 +509,150 @@ function ApiSettingsSection() {
         >
           保存设置
         </button>
+      </div>
+    </div>
+  );
+}
+
+/* ==================== 1.5 模型实时消耗监控 ==================== */
+function UsageSettingsSection() {
+  const usageRecords = useStudioStore((s) => s.usageRecords);
+  const gatewayQuota = useStudioStore((s) => s.gatewayQuota);
+  const isRefreshingUsage = useStudioStore((s) => s.isRefreshingUsage);
+  const usageLastRefreshedAt = useStudioStore((s) => s.usageLastRefreshedAt);
+  const refreshModelUsage = useStudioStore((s) => s.refreshModelUsage);
+  const clearUsageRecords = useStudioStore((s) => s.clearUsageRecords);
+
+  const summary = useMemo(() => summarizeUsage(usageRecords), [usageRecords]);
+
+  useEffect(() => {
+    void refreshModelUsage(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const refreshedText = usageLastRefreshedAt
+    ? new Date(usageLastRefreshedAt).toLocaleTimeString('zh-CN', { hour12: false })
+    : '尚未刷新';
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-zinc-400">
+          上次刷新：<span className="font-mono text-zinc-200 tabular-nums">{refreshedText}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          {usageRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={clearUsageRecords}
+              className="studio-focus px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-red-300 hover:bg-white/[0.06] transition-colors"
+            >
+              清空记录
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={isRefreshingUsage}
+            onClick={() => void refreshModelUsage(false)}
+            className="studio-focus micro-press glass-cta-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingUsage ? 'animate-spin' : ''}`} strokeWidth={1.8} />
+            <span>{isRefreshingUsage ? '刷新中…' : '手动刷新'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 3 张核心消耗 KPI 卡片 */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+          <span className="block text-[11px] text-zinc-400">今日模型消耗</span>
+          <span className="block text-base font-mono font-semibold text-white tabular-nums">
+            {formatCompactTokens(summary.todayTokens)} tok
+          </span>
+          <span className="block text-[11px] text-zinc-500 font-mono tabular-nums">
+            约 {summary.todayCredits} 积分 · {summary.todayCalls} 次调用
+          </span>
+        </div>
+
+        <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+          <span className="block text-[11px] text-zinc-400">累计实测消耗</span>
+          <span className="block text-base font-mono font-semibold text-[#FAD0AA] tabular-nums">
+            {formatCompactTokens(summary.totalTokens)} tok
+          </span>
+          <span className="block text-[11px] text-zinc-500 font-mono tabular-nums">
+            文本 {formatCompactTokens(summary.textTokens)} · 图像 {formatCompactTokens(summary.imageTokens)}
+          </span>
+        </div>
+
+        <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+          <span className="block text-[11px] text-zinc-400">网关实时消耗</span>
+          {gatewayQuota?.supported ? (
+            <>
+              <span className="block text-base font-mono font-semibold text-emerald-300 tabular-nums">
+                ${(gatewayQuota.usedUsd ?? 0).toFixed(4)}
+              </span>
+              <span className="block text-[11px] text-zinc-500 font-mono tabular-nums truncate">
+                {typeof gatewayQuota.totalUsd === 'number' && gatewayQuota.totalUsd >= 1_000_000
+                  ? '总额不限 · 实时同步'
+                  : typeof gatewayQuota.remainingUsd === 'number'
+                    ? `剩余 $${gatewayQuota.remainingUsd.toFixed(2)}`
+                    : '实时同步'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="block text-sm font-medium text-zinc-200">本机实测计量</span>
+              <span className="block text-[11px] text-zinc-500 truncate" title={gatewayQuota?.note}>
+                {gatewayQuota?.note || '点击手动刷新查询网关消耗'}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* 最近调用明细 */}
+      <div className="space-y-2 pt-1">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-medium text-zinc-300">最近调用明细</span>
+          <span className="text-[11px] text-zinc-500">按 APIZ 公开单价估算积分</span>
+        </div>
+
+        {usageRecords.length === 0 ? (
+          <div className="py-10 text-center rounded-2xl glass-subcard text-xs text-zinc-500">
+            暂无真实 API 调用记录（零密钥本地引擎不消耗任何 Token）。调用文本模型或 Nano Banana 3 生图后将自动实时记录。
+          </div>
+        ) : (
+          <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-1">
+            {usageRecords.slice(0, 15).map((r) => (
+              <div
+                key={r.id}
+                className="px-3 py-2.5 rounded-xl glass-subcard flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] ${
+                        r.kind === 'image'
+                          ? 'bg-[#F08A3C]/15 text-[#FAD0AA]'
+                          : 'bg-white/[0.08] text-zinc-300'
+                      }`}
+                    >
+                      {r.kind === 'image' ? '图像' : '文本'}
+                    </span>
+                    <span className="font-mono text-zinc-100 truncate">{r.model}</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                    {r.detail || '模型调用'} · {formatDateTime(r.timestamp)}
+                  </p>
+                </div>
+                <div className="text-right font-mono tabular-nums shrink-0">
+                  <div className="text-zinc-200">{formatCompactTokens(r.totalTokens)} tok</div>
+                  <div className="text-[11px] text-zinc-500">≈ {r.estimatedCredits} 积分</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

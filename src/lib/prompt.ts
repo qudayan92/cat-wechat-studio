@@ -33,11 +33,13 @@ export function buildMasterPrompt(params: GenerateParams): string {
   const topic = params.topic.trim() || '猫咪日常科学养护';
   const slotDesc = spec.imageSlots.map((s) => `${s.label}（${s.aspectRatio}）`).join('、');
 
+  const toneDesc = params.toneLabel ? `${params.toneLabel}（${meta.name}）` : meta.name;
+
   return `你是一位资深猫宠垂类全平台内容主编。请围绕以下参数，为我创作一篇可直接发布在【${spec.name}】的内容全案：
 
 【目标平台】：${spec.name}（${spec.workflowSummary}）
 【核心选题】：${topic}
-【目标调性】：${meta.name}
+【目标调性】：${toneDesc}
 【切入角度】：${angle}
 【目标字数】：${params.wordCount}字左右
 

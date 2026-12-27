@@ -1,4 +1,5 @@
 import type { GeminiAspectRatio, GeminiBackground } from './geminiImage';
+import type { PlatformToneOption } from '../types';
 
 export type PlatformId =
   | 'wechat'
@@ -360,4 +361,59 @@ export const DEFAULT_PLATFORM: PlatformId = 'wechat';
 
 export function getPlatformSpec(id: PlatformId | undefined): PlatformSpec {
   return (id && PLATFORM_MAP[id]) || PLATFORM_MAP[DEFAULT_PLATFORM];
+}
+
+/** 各平台与产品定位强绑定的默认内容调性列表（支持用户手动增删与恢复默认） */
+export const DEFAULT_PLATFORM_TONES: Record<PlatformId, PlatformToneOption[]> = {
+  wechat: [
+    { id: 'wc_science', label: '深度科普', baseTone: 'science', angles: ['避坑指南', '兽医视角实测', '成分党拆解'] },
+    { id: 'wc_story', label: '暖心故事', baseTone: 'story', angles: ['双向奔赴治愈', '都市独居陪伴', '流浪逆袭泪点'] },
+    { id: 'wc_roast', label: '热点吐槽', baseTone: 'roast', angles: ['铲屎官卑微实录', '反套路神反转', '热搜吃瓜锐评'] },
+  ],
+  zhihu: [
+    { id: 'zh_science', label: '专业科普', baseTone: 'science', angles: ['临床机制拆解', '论文与数据对照', '新手避坑清单'] },
+    { id: 'zh_review', label: '实测评测', baseTone: 'science', angles: ['横向成分对比', '长期实测复盘', '性价比红黑榜'] },
+    { id: 'zh_opinion', label: '理性观点', baseTone: 'roast', angles: ['反常识纠偏', '行业乱象锐评', '多猫家庭经验'] },
+  ],
+  xiaohongshu: [
+    { id: 'xhs_guide', label: '干货攻略', baseTone: 'science', angles: ['新手抄作业', '一图看懂避坑', '低成本实操'] },
+    { id: 'xhs_seed', label: '好物种草', baseTone: 'science', angles: ['自用空瓶推荐', '平替测评', '配料表排雷'] },
+    { id: 'xhs_heal', label: '治愈日常', baseTone: 'story', angles: ['独居小猫陪伴', '氛围感晒猫', '高甜互动瞬间'] },
+    { id: 'xhs_fun', label: '搞笑晒猫', baseTone: 'roast', angles: ['逆子迷惑行为', '反差萌实录', '铲屎官崩溃瞬间'] },
+  ],
+  toutiao: [
+    { id: 'tt_science', label: '实用科普', baseTone: 'science', angles: ['中老年/全家通俗科普', '省钱避坑指南', '健康预警排查'] },
+    { id: 'tt_story', label: '暖心纪实', baseTone: 'story', angles: ['真实救助故事', '相伴十年泪点', '感人忠犬/暖猫瞬间'] },
+    { id: 'tt_hot', label: '热点锐评', baseTone: 'roast', angles: ['热搜话题讨论', '养宠争议观点', '真实经历吐槽'] },
+  ],
+  weitoutiao: [
+    { id: 'wtt_hot', label: '热点锐评', baseTone: 'roast', angles: ['一句话抛观点', '热搜吃瓜短评', '反转神吐槽'] },
+    { id: 'wtt_tip', label: '避坑提醒', baseTone: 'science', angles: ['3条速看避坑', '紧急安全提醒', '省钱小妙招'] },
+    { id: 'wtt_fun', label: '萌宠趣事', baseTone: 'story', angles: ['今日晒猫瞬间', '评论区互动提问', '治愈小片段'] },
+  ],
+  wechat_sticker: [
+    { id: 'ws_heal', label: '治愈图文', baseTone: 'story', angles: ['温柔碎碎念', '慢生活晒猫', '晚安治愈卡片'] },
+    { id: 'ws_tip', label: '轻科普卡', baseTone: 'science', angles: ['30秒速懂养猫', '一图避坑指南', '季节护理小贴士'] },
+    { id: 'ws_fun', label: '搞笑日常', baseTone: 'roast', angles: ['表情包配文', '猫主子拆家实录', '卑微铲屎官日记'] },
+  ],
+  xhs_card: [
+    { id: 'xc_info', label: '干货信息卡', baseTone: 'science', angles: ['3张卡讲透痛点', '清单式速查表', '成分党避坑卡'] },
+    { id: 'xc_quote', label: '情绪金句卡', baseTone: 'story', angles: ['治愈系大字金句', '独居养猫共鸣', '高级感杂志语录'] },
+    { id: 'xc_roast', label: '吐槽反转卡', baseTone: 'roast', angles: ['理想vs现实对比', '铲屎官图鉴', '养猫前后反差'] },
+  ],
+  douyin_card: [
+    { id: 'dc_twist', label: '反差反转', baseTone: 'roast', angles: ['三秒神反转', '养猫前后对比', '离谱行为盘点'] },
+    { id: 'dc_fast', label: '干货快卡', baseTone: 'science', angles: ['一屏一个干货', '新手必看避坑', '高赞速记口诀'] },
+    { id: 'dc_emo', label: '情绪共鸣', baseTone: 'story', angles: ['深夜破防文案', '配乐治愈金句', '毛孩子双向奔赴'] },
+  ],
+  douyin_sticker: [
+    { id: 'ds_meme', label: '玩梗贴纸', baseTone: 'roast', angles: ['热门网感热梗', '猫咪内心OS', '搞笑透明贴纸'] },
+    { id: 'ds_cute', label: '可爱晒图', baseTone: 'story', angles: ['高颜值特写晒猫', '软萌治愈瞬间', '吸猫日常打卡'] },
+    { id: 'ds_tip', label: '养猫小贴士', baseTone: 'science', angles: ['一句话实用科普', '新手避坑速记', '季节护理提醒'] },
+  ],
+};
+
+export function getDefaultPlatformTones(platformId: PlatformId): PlatformToneOption[] {
+  const list = DEFAULT_PLATFORM_TONES[platformId] || DEFAULT_PLATFORM_TONES[DEFAULT_PLATFORM];
+  return list.map((item) => ({ ...item, angles: [...item.angles] }));
 }

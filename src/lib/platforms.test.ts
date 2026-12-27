@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveCoverCanvasDimensions } from './coverGenerator';
-import { getPlatformSpec, matchClosestAspectRatio, PLATFORMS } from './platforms';
+import { getDefaultPlatformTones, getPlatformSpec, matchClosestAspectRatio, PLATFORMS } from './platforms';
 import { generateZeroKeyDraft } from './zeroKeyEngine';
 import { useStudioStore } from '../store/useStudioStore';
 
@@ -102,5 +102,27 @@ describe('multi-platform registry & workflows', () => {
     expect(useStudioStore.getState().draft.imagePrompts[0].width).toBe(900);
     expect(useStudioStore.getState().draft.imagePrompts[0].height).toBe(383);
     expect(useStudioStore.getState().draft.imagePrompts[0].isCustomSize).toBe(false);
+  });
+
+  it('aligns default content tones with platform positioning and supports manual add/delete/reset', () => {
+    expect(getDefaultPlatformTones('zhihu').map((t) => t.label)).toEqual(['专业科普', '实测评测', '理性观点']);
+    expect(getDefaultPlatformTones('xiaohongshu').map((t) => t.label)).toContain('好物种草');
+    expect(getDefaultPlatformTones('douyin_card')[0].label).toBe('反差反转');
+
+    useStudioStore.getState().setPlatform('xiaohongshu');
+    const initialCount = useStudioStore.getState().platformTones.xiaohongshu.length;
+
+    useStudioStore.getState().addPlatformTone('兽医辟谣', 'science');
+    const afterAdd = useStudioStore.getState().platformTones.xiaohongshu;
+    expect(afterAdd).toHaveLength(initialCount + 1);
+    const added = afterAdd.find((t) => t.label === '兽医辟谣');
+    expect(added).toBeDefined();
+    expect(useStudioStore.getState().activeToneOptionId).toBe(added?.id);
+
+    useStudioStore.getState().deletePlatformTone(added!.id);
+    expect(useStudioStore.getState().platformTones.xiaohongshu).toHaveLength(initialCount);
+
+    useStudioStore.getState().resetPlatformTones();
+    expect(useStudioStore.getState().platformTones.xiaohongshu[0].label).toBe('干货攻略');
   });
 });

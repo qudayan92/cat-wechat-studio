@@ -5,10 +5,27 @@ import {
   generateGeminiImage,
   inferGeminiAspectRatio,
   isGeminiNanoBananaModel,
+  parseDataUrlToInlineData,
   type GeminiAspectRatio,
   type GeminiImageOptions,
+  type GeminiImageSize,
 } from '../lib/geminiImage';
-import { DEFAULT_PLATFORM, getPlatformSpec, type PlatformId } from '../lib/platforms';
+import {
+  DEFAULT_PLATFORM,
+  DEFAULT_PLATFORM_TONES,
+  getDefaultPlatformTones,
+  getPlatformSpec,
+  PLATFORMS,
+  type PlatformId,
+} from '../lib/platforms';
+import { buildWeeklySchedulePlan, getWeekDates } from '../lib/hotspots';
+import {
+  estimateCredits,
+  fetchGatewayQuota,
+  parseGeminiUsageMetadata,
+  type GatewayQuotaSnapshot,
+  type UsageRecord,
+} from '../lib/usage';
 import type { WorkspaceSnapshot } from '../lib/workspaceApi';
 import {
   ALL_TOPIC_TEMPLATES,
@@ -57,14 +74,17 @@ import type {
   DraftContent,
   ImageError,
   ModelCatalog,
+  PlatformToneOption,
   SavedTopic,
+  ScheduleItem,
+  ScheduleStatus,
   TextError,
   ThemeKey,
   Tone,
   WordCount,
 } from '../types';
 
-export type SubTab = 'compose' | 'titles' | 'images' | 'checklist' | 'settings';
+export type SubTab = 'compose' | 'planner' | 'titles' | 'images' | 'checklist' | 'settings';
 export type MobileTab = 'editor' | 'preview';
 
 export interface ToastState {
@@ -138,6 +158,8 @@ interface StudioState {
   // 创作参数
   platform: PlatformId;
   tone: Tone;
+  activeToneOptionId: string;
+  platformTones: Record<PlatformId, PlatformToneOption[]>;
   topic: string;
   wordCount: WordCount;
   angle: string;
@@ -151,8 +173,10 @@ interface StudioState {
   activeProfileId: string;
   directEdit: boolean;
 
-  // 选题收藏库
+  // 选题收藏库与内容排期
   savedTopics: SavedTopic[];
+  schedule: ScheduleItem[];
+  activeScheduleId: string | null;
 
   // 当前稿件与历史记录
   draft: Draft;
@@ -165,6 +189,14 @@ interface StudioState {
   api: ApiConfig;
   models: ModelCatalog;
   geminiImageOpts: GeminiImageOptions;
+  /** 主角猫咪参考图（data URLs，最多 4 张，用于 Nano Banana 3 图生图保持猫咪形象一致） */
+  referenceImages: string[];
+
+  // 模型实时消耗监控
+  usageRecords: UsageRecord[];
+  gatewayQuota: GatewayQuotaSnapshot | null;
+  isRefreshingUsage: boolean;
+  usageLastRefreshedAt: number | null;
 
   // 异步状态
   isGenerating: boolean;
@@ -188,6 +220,10 @@ interface StudioState {
   // Actions
   setPlatform: (platform: PlatformId) => void;
   setTone: (tone: Tone) => void;
+  selectPlatformTone: (optionId: string) => void;
+  addPlatformTone: (label: string, baseTone: Tone) => void;
+  deletePlatformTone: (optionId: string) => void;
+  resetPlatformTones: () => void;
   setTopic: (topic: string) => void;
   shuffleTemplates: () => void;
   setWordCount: (wordCount: WordCount) => void;
@@ -199,6 +235,12 @@ interface StudioState {
   deleteProfile: (id: string) => void;
   toggleSaveCurrentTopic: () => void;
   deleteSavedTopic: (id: string) => void;
+  addScheduleItem: (input: { date: string; topic: string; platform: PlatformId; tone: Tone }) => ScheduleItem;
+  updateScheduleStatus: (id: string, status: ScheduleStatus) => void;
+  deleteScheduleItem: (id: string) => void;
+  fillWeekSchedule: (anchorIso: string) => number;
+  startWritingFromSchedule: (id: string) => void;
+  markActiveSchedulePublished: () => void;
   toggleDirectEdit: (force?: boolean) => void;
 
   setActiveSubTab: (tab: SubTab) => void;
@@ -226,7 +268,11 @@ interface StudioState {
 
   discoverModels: (overrideApi?: Pick<ApiConfig, 'endpoint' | 'key'>) => Promise<ModelCatalog | null>;
   setGeminiImageOpts: (patch: Partial<GeminiImageOptions>) => void;
+  addReferenceImage: (dataUrl: string) => void;
+  removeReferenceImage: (idx: number) => void;
+  clearReferenceImages: () => void;
   generateImageForPrompt: (idx: number) => Promise<void>;
+  upscaleImageForPrompt: (idx: number, targetSize?: Extract<GeminiImageSize, '2K' | '4K'>) => Promise<void>;
   generateAllMissingImages: () => Promise<void>;
   switchImageModelAndRetry: (idx: number, model: string) => Promise<void>;
   setLocalImageForPrompt: (idx: number, dataUrl: string, toastText?: string) => void;
@@ -255,6 +301,10 @@ interface StudioState {
   saveApiConfig: (cfg: ApiConfig) => void;
   clearApiKey: () => void;
   resetApiConfig: () => void;
+
+  recordModelUsage: (entry: Omit<UsageRecord, 'id' | 'timestamp' | 'estimatedCredits'>) => void;
+  refreshModelUsage: (silent?: boolean) => Promise<void>;
+  clearUsageRecords: () => void;
 }
 
 const initialDraft = initInitialDraft();
@@ -266,13 +316,27 @@ const initialActiveProfileId = loadStorage<string>(STORAGE_KEYS.ACTIVE_PROFILE, 
 const initialProfile = initialProfiles.find((p) => p.id === initialActiveProfileId) ?? initialProfiles[0];
 
 const initialPlatform = loadStorage<PlatformId>(STORAGE_KEYS.PLATFORM, DEFAULT_PLATFORM);
+const initialPlatformTones: Record<PlatformId, PlatformToneOption[]> = (() => {
+  const saved = loadStorage<Partial<Record<PlatformId, PlatformToneOption[]>>>(STORAGE_KEYS.PLATFORM_TONES, {});
+  const merged = {} as Record<PlatformId, PlatformToneOption[]>;
+  for (const p of PLATFORMS) {
+    const list = saved[p.id];
+    merged[p.id] = Array.isArray(list) && list.length > 0 ? list : getDefaultPlatformTones(p.id);
+  }
+  return merged;
+})();
+const initialToneOption =
+  initialPlatformTones[initialPlatform].find((t) => t.baseTone === initialDraft.tone) ||
+  initialPlatformTones[initialPlatform][0];
 
 export const useStudioStore = create<StudioState>((set, get) => ({
   platform: initialPlatform,
-  tone: initialDraft.tone,
+  tone: initialToneOption?.baseTone ?? initialDraft.tone,
+  activeToneOptionId: initialToneOption?.id ?? DEFAULT_PLATFORM_TONES[DEFAULT_PLATFORM][0].id,
+  platformTones: initialPlatformTones,
   topic: initialDraft.topic,
   wordCount: getPlatformSpec(initialPlatform).defaultWordCount,
-  angle: TONE_META[initialDraft.tone].defaultAngle,
+  angle: initialToneOption?.angles[0] ?? TONE_META[initialDraft.tone].defaultAngle,
   templateOffset: 0,
 
   theme: loadStorage<ThemeKey>(STORAGE_KEYS.THEME, initialProfile.theme),
@@ -283,6 +347,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   directEdit: false,
 
   savedTopics: loadStorage<SavedTopic[]>(STORAGE_KEYS.SAVED_TOPICS, []),
+  schedule: loadStorage<ScheduleItem[]>(STORAGE_KEYS.SCHEDULE, []),
+  activeScheduleId: null,
 
   draft: initialDraft,
   history: loadStorage<Draft[]>(STORAGE_KEYS.HISTORY, []),
@@ -298,6 +364,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   })(),
   models: { all: [], text: [], image: [] },
   geminiImageOpts: { imageSize: '1K', background: 'AUTO', thinkingLevel: 'MEDIUM' },
+  referenceImages: [],
+
+  usageRecords: loadStorage<UsageRecord[]>(STORAGE_KEYS.USAGE, []),
+  gatewayQuota: null,
+  isRefreshingUsage: false,
+  usageLastRefreshedAt: null,
 
   isGenerating: false,
   isAdapting: false,
@@ -345,9 +417,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     persistDraft(nextDraft);
 
     const hasTransparentSlot = spec.imageSlots.some((s) => s.recommendedBackground === 'TRANSPARENT');
+    const nextTones = get().platformTones[platform] || getDefaultPlatformTones(platform);
+    const firstTone = nextTones[0];
     set({
       platform,
       wordCount: spec.defaultWordCount,
+      activeToneOptionId: firstTone.id,
+      tone: firstTone.baseTone,
+      angle: firstTone.angles[0] || TONE_META[firstTone.baseTone].defaultAngle,
       draft: nextDraft,
       geminiImageOpts: {
         ...geminiImageOpts,
@@ -358,18 +435,104 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             : geminiImageOpts.background,
       },
     });
-    get().showToast(`已切换至「${spec.name}」创作流程（配图比例已同步）`);
+    get().showToast(`已切换至「${spec.name}」创作流程（调性与配图规格已同步）`);
   },
 
   setTone: (tone) => {
-    const { topic } = get();
+    const { topic, platform, platformTones } = get();
+    const list = platformTones[platform] || getDefaultPlatformTones(platform);
+    const matched = list.find((item) => item.baseTone === tone) || list[0];
     const shouldReplaceTopic = !topic.trim() || ALL_TOPIC_TEMPLATES.includes(topic);
     set({
       tone,
+      activeToneOptionId: matched?.id ?? get().activeToneOptionId,
       templateOffset: 0,
       topic: shouldReplaceTopic ? TOPIC_TEMPLATES[tone][0] : topic,
-      angle: TONE_META[tone].defaultAngle,
+      angle: matched?.angles[0] || TONE_META[tone].defaultAngle,
     });
+  },
+
+  selectPlatformTone: (optionId) => {
+    const { platform, platformTones, topic } = get();
+    const list = platformTones[platform] || getDefaultPlatformTones(platform);
+    const found = list.find((item) => item.id === optionId);
+    if (!found) return;
+    const shouldReplaceTopic = !topic.trim() || ALL_TOPIC_TEMPLATES.includes(topic);
+    set({
+      activeToneOptionId: found.id,
+      tone: found.baseTone,
+      templateOffset: 0,
+      topic: shouldReplaceTopic ? TOPIC_TEMPLATES[found.baseTone][0] : topic,
+      angle: found.angles[0] || TONE_META[found.baseTone].defaultAngle,
+    });
+  },
+
+  addPlatformTone: (label, baseTone) => {
+    const clean = label.trim();
+    if (!clean) {
+      get().showToast('请输入调性名称', true);
+      return;
+    }
+    const { platform, platformTones } = get();
+    const curList = platformTones[platform] || getDefaultPlatformTones(platform);
+    if (curList.some((item) => item.label === clean)) {
+      get().showToast(`当前平台已存在「${clean}」调性`, true);
+      return;
+    }
+    const created: PlatformToneOption = {
+      id: uid('tone'),
+      label: clean,
+      baseTone,
+      angles: [...TONE_META[baseTone].angles],
+      isCustom: true,
+    };
+    const nextMap = { ...platformTones, [platform]: [...curList, created] };
+    saveStorage(STORAGE_KEYS.PLATFORM_TONES, nextMap);
+    set({
+      platformTones: nextMap,
+      activeToneOptionId: created.id,
+      tone: created.baseTone,
+      angle: created.angles[0] || TONE_META[baseTone].defaultAngle,
+    });
+    get().showToast(`已为「${getPlatformSpec(platform).shortName}」新增调性「${clean}」`);
+  },
+
+  deletePlatformTone: (optionId) => {
+    const { platform, platformTones, activeToneOptionId } = get();
+    const curList = platformTones[platform] || getDefaultPlatformTones(platform);
+    if (curList.length <= 1) {
+      get().showToast('每个平台至少保留 1 个内容调性', true);
+      return;
+    }
+    const nextList = curList.filter((item) => item.id !== optionId);
+    const nextMap = { ...platformTones, [platform]: nextList };
+    saveStorage(STORAGE_KEYS.PLATFORM_TONES, nextMap);
+    if (activeToneOptionId === optionId) {
+      const fallback = nextList[0];
+      set({
+        platformTones: nextMap,
+        activeToneOptionId: fallback.id,
+        tone: fallback.baseTone,
+        angle: fallback.angles[0] || TONE_META[fallback.baseTone].defaultAngle,
+      });
+    } else {
+      set({ platformTones: nextMap });
+    }
+    get().showToast('已删除该内容调性');
+  },
+
+  resetPlatformTones: () => {
+    const { platform, platformTones } = get();
+    const defaults = getDefaultPlatformTones(platform);
+    const nextMap = { ...platformTones, [platform]: defaults };
+    saveStorage(STORAGE_KEYS.PLATFORM_TONES, nextMap);
+    set({
+      platformTones: nextMap,
+      activeToneOptionId: defaults[0].id,
+      tone: defaults[0].baseTone,
+      angle: defaults[0].angles[0] || TONE_META[defaults[0].baseTone].defaultAngle,
+    });
+    get().showToast(`已恢复「${getPlatformSpec(platform).shortName}」默认内容调性`);
   },
 
   setTopic: (topic) => set({ topic }),
@@ -484,6 +647,103 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ savedTopics: next });
   },
 
+  addScheduleItem: ({ date, topic, platform, tone }) => {
+    const item: ScheduleItem = {
+      id: uid('sch'),
+      date,
+      topic: topic.trim() || '科学养猫日常避坑',
+      platform,
+      tone,
+      status: 'todo',
+      createdAt: Date.now(),
+    };
+    const next = [...get().schedule, item].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+    get().showToast(`已加入 ${date} 排期（${getPlatformSpec(platform).shortName}）`);
+    return item;
+  },
+
+  updateScheduleStatus: (id, status) => {
+    const next = get().schedule.map((item) => (item.id === id ? { ...item, status } : item));
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+  },
+
+  deleteScheduleItem: (id) => {
+    const next = get().schedule.filter((item) => item.id !== id);
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set((s) => ({
+      schedule: next,
+      activeScheduleId: s.activeScheduleId === id ? null : s.activeScheduleId,
+    }));
+  },
+
+  fillWeekSchedule: (anchorIso) => {
+    const { schedule, platform } = get();
+    const weekDates = getWeekDates(anchorIso);
+    const occupied = new Set(schedule.map((s) => s.date));
+    const planned = buildWeeklySchedulePlan(weekDates, occupied, platform);
+    if (planned.length === 0) {
+      get().showToast('本周 7 天均已有排期，无需重复填充');
+      return 0;
+    }
+    const created: ScheduleItem[] = planned.map((p, idx) => ({
+      id: uid(`sch${idx}`),
+      date: p.date,
+      topic: p.topic,
+      platform: p.platform,
+      tone: p.tone,
+      status: 'todo',
+      createdAt: Date.now() + idx,
+    }));
+    const next = [...schedule, ...created].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+    get().showToast(`已为本周自动排满 ${created.length} 天不重样选题`);
+    return created.length;
+  },
+
+  startWritingFromSchedule: (id) => {
+    const found = get().schedule.find((item) => item.id === id);
+    if (!found) return;
+    if (found.draftId) {
+      const existing =
+        get().draft.id === found.draftId
+          ? get().draft
+          : get().history.find((h) => h.id === found.draftId);
+      if (existing) {
+        get().loadFromHistory(existing.id);
+        set({ activeScheduleId: id, activeSubTab: 'titles' });
+        return;
+      }
+    }
+    const spec = getPlatformSpec(found.platform);
+    saveStorage(STORAGE_KEYS.PLATFORM, found.platform);
+    set({
+      platform: found.platform,
+      wordCount: spec.defaultWordCount,
+      tone: found.tone,
+      topic: found.topic,
+      angle: TONE_META[found.tone].defaultAngle,
+      activeScheduleId: id,
+      activeSubTab: 'compose',
+    });
+    get().showToast(`已带入「${found.date} · ${spec.shortName}」排期，点击生成即可成稿`);
+  },
+
+  markActiveSchedulePublished: () => {
+    const { activeScheduleId, draft, schedule } = get();
+    const targetId =
+      activeScheduleId || schedule.find((item) => item.draftId === draft.id)?.id || null;
+    if (!targetId) return;
+    const next = schedule.map((item) =>
+      item.id === targetId ? { ...item, status: 'published' as ScheduleStatus, draftId: draft.id } : item,
+    );
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+  },
+
   toggleDirectEdit: (force) => {
     const next = typeof force === 'boolean' ? force : !get().directEdit;
     set({ directEdit: next });
@@ -545,9 +805,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   generateDraft: async () => {
-    const { api, platform, topic, tone, wordCount, angle, history } = get();
+    const { api, platform, topic, tone, activeToneOptionId, platformTones, wordCount, angle, history } = get();
     const spec = getPlatformSpec(platform);
-    const params = { platform, topic, tone, wordCount, angle };
+    const activeToneOpt = (platformTones[platform] || []).find((t) => t.id === activeToneOptionId);
+    const params = { platform, topic, tone, toneLabel: activeToneOpt?.label, wordCount, angle };
 
     const commitDraft = (content: DraftContent, source: string) => {
       const normalizedPrompts = spec.imageSlots.map((slot, idx) => {
@@ -569,9 +830,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const nextHistory = [nextDraft, ...history.filter((h) => h.id !== nextDraft.id)].slice(0, HISTORY_LIMIT);
       persistDraft(nextDraft);
       persistHistory(nextHistory);
+
+      const curScheduleId = get().activeScheduleId;
+      let nextSchedule = get().schedule;
+      if (curScheduleId) {
+        nextSchedule = nextSchedule.map((item) =>
+          item.id === curScheduleId
+            ? {
+                ...item,
+                status: item.status === 'published' ? 'published' : ('drafted' as ScheduleStatus),
+                draftId: nextDraft.id,
+                platform,
+                tone,
+                topic: nextDraft.topic,
+              }
+            : item,
+        );
+        saveStorage(STORAGE_KEYS.SCHEDULE, nextSchedule);
+      }
+
       set({
         draft: nextDraft,
         history: nextHistory,
+        schedule: nextSchedule,
         imageLoading: {},
         imageErrors: {},
         directEdit: false,
@@ -595,6 +876,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const content = await chatGenerate(api, buildSystemPrompt(platform), buildMasterPrompt(params), {
         signal: ctrl.signal,
         timeoutMs: CHAT_TIMEOUT_MS,
+        onUsage: (u) =>
+          get().recordModelUsage({
+            model: u.model,
+            kind: 'text',
+            promptTokens: u.promptTokens,
+            completionTokens: u.completionTokens,
+            imageTokens: 0,
+            totalTokens: u.totalTokens,
+            detail: `生成${spec.shortName}内容`,
+          }),
       });
       commitDraft(content, `${api.model || DEFAULT_TEXT_MODEL} 实时生成`);
       get().showToast(`【${spec.name}】全案生成成功`);
@@ -834,8 +1125,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setGeminiImageOpts: (patch) =>
     set((s) => ({ geminiImageOpts: { ...s.geminiImageOpts, ...patch } })),
 
+  addReferenceImage: (dataUrl) => {
+    const cur = get().referenceImages;
+    if (cur.length >= 4) {
+      get().showToast('最多添加 4 张主角参考图，可先移除旧图', true);
+      return;
+    }
+    set({ referenceImages: [...cur, dataUrl] });
+    get().showToast(`已添加主角参考图（${cur.length + 1}/4），生图时将自动保持猫咪外观一致`);
+  },
+
+  removeReferenceImage: (idx) => {
+    set((s) => ({ referenceImages: s.referenceImages.filter((_, i) => i !== idx) }));
+  },
+
+  clearReferenceImages: () => {
+    set({ referenceImages: [] });
+    get().showToast('已清空主角参考图');
+  },
+
   generateImageForPrompt: async (idx) => {
-    const { draft, api, geminiImageOpts } = get();
+    const { draft, api, geminiImageOpts, referenceImages } = get();
     const item = draft.imagePrompts[idx];
     if (!item) return;
 
@@ -867,19 +1177,42 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           geminiImageOpts.background === 'AUTO' && slot?.recommendedBackground
             ? slot.recommendedBackground
             : geminiImageOpts.background;
+        const parsedRefs = referenceImages
+          .map(parseDataUrlToInlineData)
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
         const res = await generateGeminiImage({
           prompt: item.text,
           aspectRatio,
           imageSize: geminiImageOpts.imageSize,
           background,
           thinkingLevel: geminiImageOpts.thinkingLevel,
+          referenceImages: parsedRefs.length ? parsedRefs : undefined,
           apiKey: api.key.trim() || undefined,
           baseUrl: api.endpoint.includes('apiz.ai') ? api.endpoint : undefined,
           timeoutMs: IMAGE_TIMEOUT_MS,
         });
         imageUrl = res.imageUrl;
+        const parsed = parseGeminiUsageMetadata(res.usageMetadata, geminiImageOpts.imageSize);
+        get().recordModelUsage({
+          model,
+          kind: 'image',
+          promptTokens: parsed.promptTokens,
+          completionTokens: parsed.completionTokens,
+          imageTokens: parsed.imageTokens,
+          totalTokens: parsed.totalTokens,
+          detail: `${item.label} · ${aspectRatio} · ${geminiImageOpts.imageSize}`,
+        });
       } else {
         imageUrl = await generateImage(api, item.text, size, { timeoutMs: IMAGE_TIMEOUT_MS });
+        get().recordModelUsage({
+          model,
+          kind: 'image',
+          promptTokens: 0,
+          completionTokens: 0,
+          imageTokens: 1120,
+          totalTokens: 1120,
+          detail: `${item.label} · ${size}`,
+        });
       }
       const curDraft = get().draft;
       const prompts = curDraft.imagePrompts.map((p, i) => (i === idx ? { ...p, imageUrl } : p));
@@ -915,6 +1248,56 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
       set((s) => ({ imageErrors: { ...s.imageErrors, [idx]: imgErr } }));
       get().showToast(`图片生成失败：${errMsg}`, true);
+    } finally {
+      set((s) => ({ imageLoading: { ...s.imageLoading, [idx]: false } }));
+    }
+  },
+
+  upscaleImageForPrompt: async (idx, targetSize = '2K') => {
+    const { draft, api } = get();
+    const item = draft.imagePrompts[idx];
+    if (!item?.imageUrl) return;
+    const inline = parseDataUrlToInlineData(item.imageUrl);
+    if (!inline) {
+      get().showToast('仅支持对本地/AI 生成的 Data URL 图片执行超分放大', true);
+      return;
+    }
+
+    set((s) => {
+      const nextErr = { ...s.imageErrors };
+      delete nextErr[idx];
+      return { imageLoading: { ...s.imageLoading, [idx]: true }, imageErrors: nextErr };
+    });
+
+    try {
+      const res = await generateGeminiImage({
+        task: 'UPSCALE',
+        imageSize: targetSize,
+        referenceImages: [inline],
+        apiKey: api.key.trim() || undefined,
+        baseUrl: api.endpoint.includes('apiz.ai') ? api.endpoint : undefined,
+        timeoutMs: IMAGE_TIMEOUT_MS,
+      });
+      const parsed = parseGeminiUsageMetadata(res.usageMetadata, targetSize);
+      get().recordModelUsage({
+        model: DEFAULT_IMAGE_MODEL,
+        kind: 'image',
+        promptTokens: parsed.promptTokens,
+        completionTokens: parsed.completionTokens,
+        imageTokens: parsed.imageTokens,
+        totalTokens: parsed.totalTokens,
+        detail: `超分放大 · ${targetSize}`,
+      });
+      const curDraft = get().draft;
+      const prompts = curDraft.imagePrompts.map((p, i) => (i === idx ? { ...p, imageUrl: res.imageUrl } : p));
+      const nextDraft = { ...curDraft, imagePrompts: prompts };
+      persistDraft(nextDraft);
+      set({ draft: nextDraft });
+      get().showToast(`「${item.label}」已完成 ${targetSize} 高清超分`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set((s) => ({ imageErrors: { ...s.imageErrors, [idx]: { type: 'ERROR', message: `超分失败 (${msg})` } } }));
+      get().showToast(`超分失败：${msg}`, true);
     } finally {
       set((s) => ({ imageLoading: { ...s.imageLoading, [idx]: false } }));
     }
@@ -1132,6 +1515,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeProfileId: s.activeProfileId,
       savedTopics: s.savedTopics,
       checklist: s.checklist,
+      schedule: s.schedule,
     };
   },
 
@@ -1141,6 +1525,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const checklist = snapshot.checklist?.length ? snapshot.checklist : DEFAULT_CHECKLIST;
     const savedTopics = Array.isArray(snapshot.savedTopics) ? snapshot.savedTopics : [];
     const history = Array.isArray(snapshot.history) ? snapshot.history : [];
+    const schedule = Array.isArray(snapshot.schedule) ? snapshot.schedule : get().schedule;
 
     persistDraft(snapshot.draft);
     persistHistory(history);
@@ -1150,6 +1535,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     saveStorage(STORAGE_KEYS.THEME, activeProfile.theme);
     saveStorage(STORAGE_KEYS.SAVED_TOPICS, savedTopics);
     saveStorage(STORAGE_KEYS.CHECKLIST, checklist);
+    saveStorage(STORAGE_KEYS.SCHEDULE, schedule);
 
     set({
       draft: snapshot.draft,
@@ -1163,6 +1549,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       footerCta: activeProfile.footerCta,
       savedTopics,
       checklist,
+      schedule,
       directEdit: false,
       imageLoading: {},
       imageErrors: {},
@@ -1227,5 +1614,56 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       textError: null,
     });
     get().showToast('已恢复默认配置（零密钥模式）');
+  },
+
+  recordModelUsage: (entry) => {
+    const rec: UsageRecord = {
+      ...entry,
+      id: uid('usg'),
+      timestamp: Date.now(),
+      estimatedCredits: estimateCredits({
+        promptTokens: entry.promptTokens,
+        completionTokens: entry.completionTokens,
+        imageTokens: entry.imageTokens,
+      }),
+    };
+    const next = [rec, ...get().usageRecords].slice(0, 100);
+    saveStorage(STORAGE_KEYS.USAGE, next);
+    set({ usageRecords: next, usageLastRefreshedAt: Date.now() });
+  },
+
+  refreshModelUsage: async (silent = false) => {
+    if (get().isRefreshingUsage) return;
+    set({ isRefreshingUsage: true });
+    try {
+      const latestRecords = loadStorage<UsageRecord[]>(STORAGE_KEYS.USAGE, get().usageRecords);
+      const { api } = get();
+      const quota = await fetchGatewayQuota({
+        endpoint: api.endpoint || undefined,
+        apiKey: api.key.trim() || undefined,
+      });
+      set({
+        usageRecords: latestRecords,
+        gatewayQuota: quota,
+        usageLastRefreshedAt: quota.checkedAt,
+      });
+      if (!silent) {
+        get().showToast(quota.supported ? '已实时刷新网关与本机模型消耗' : '已刷新本机模型消耗统计');
+      }
+    } catch (err) {
+      const latestRecords = loadStorage<UsageRecord[]>(STORAGE_KEYS.USAGE, get().usageRecords);
+      set({ usageRecords: latestRecords, usageLastRefreshedAt: Date.now() });
+      if (!silent) {
+        get().showToast(`刷新消耗失败：${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    } finally {
+      set({ isRefreshingUsage: false });
+    }
+  },
+
+  clearUsageRecords: () => {
+    saveStorage(STORAGE_KEYS.USAGE, []);
+    set({ usageRecords: [], usageLastRefreshedAt: Date.now() });
+    get().showToast('已清空本机模型消耗记录');
   },
 }));

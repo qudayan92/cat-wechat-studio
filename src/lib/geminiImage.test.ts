@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error ESM server module without declaration file
 import { buildGeminiGeneratePayload, extractGeminiImageResult, GeminiGatewayError, generateGeminiNanoBananaImage, normalizeGeminiRootUrl } from '../../server/geminiImageClient.mjs';
-import { inferGeminiAspectRatio, isGeminiNanoBananaModel } from './geminiImage';
+import { inferGeminiAspectRatio, isGeminiNanoBananaModel, parseDataUrlToInlineData } from './geminiImage';
 
 describe('gemini-nano-banana-3 native client', () => {
   it('strips /v1 and /v1beta suffixes from APIZ root URL', () => {
@@ -98,5 +98,23 @@ describe('gemini-nano-banana-3 native client', () => {
     expect(inferGeminiAspectRatio('封面横图 (2.35:1)', 0)).toBe('21:9');
     expect(inferGeminiAspectRatio('正文配图 (4:3)', 1)).toBe('4:3');
     expect(inferGeminiAspectRatio('结尾图 (1:1)', 2)).toBe('1:1');
+  });
+
+  it('builds spec-compliant UPSCALE payload (pure inlineData, no text/aspectRatio) and parses data URLs', () => {
+    const inline = parseDataUrlToInlineData('data:image/png;base64,iVBORw0KGgo=');
+    expect(inline).toEqual({ mimeType: 'image/png', data: 'iVBORw0KGgo=' });
+    expect(parseDataUrlToInlineData('https://example.com/cat.png')).toBeNull();
+
+    const payload = buildGeminiGeneratePayload({
+      task: 'UPSCALE',
+      imageSize: '2K',
+      aspectRatio: '16:9',
+      prompt: 'should be ignored for UPSCALE',
+      referenceImages: [inline!],
+    });
+    expect(payload.contents[0].parts).toEqual([{ inlineData: inline }]);
+    expect(payload.generationConfig.imageConfig.task).toBe('UPSCALE');
+    expect(payload.generationConfig.imageConfig.imageSize).toBe('2K');
+    expect(payload.generationConfig.imageConfig.aspectRatio).toBeUndefined();
   });
 });

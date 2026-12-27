@@ -43,8 +43,18 @@ export interface GenerateParams {
   platform?: PlatformId;
   topic: string;
   tone: Tone;
+  /** 当前平台展示的细化调性名称（如：好物种草、反差反转、用户自定义调性） */
+  toneLabel?: string;
   wordCount: WordCount;
   angle: string;
+}
+
+export interface PlatformToneOption {
+  id: string;
+  label: string;
+  baseTone: Tone;
+  angles: string[];
+  isCustom?: boolean;
 }
 
 export interface ApiConfig {
@@ -112,4 +122,18 @@ export interface ArticleAuditResult {
   sensitiveHits: string[];
   longParagraphs: number;
   titleTooLong: boolean;
+}
+
+export type ScheduleStatus = 'todo' | 'drafted' | 'published';
+
+export interface ScheduleItem {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  topic: string;
+  platform: PlatformId;
+  tone: Tone;
+  status: ScheduleStatus;
+  draftId?: string;
+  createdAt: number;
 }

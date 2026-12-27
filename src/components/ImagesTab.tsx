@@ -6,11 +6,14 @@ import {
   Images,
   LayoutTemplate,
   Loader2,
+  Maximize2,
+  Plus,
   PlusCircle,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { DEFAULT_IMAGE_MODEL } from '../constants';
 import { copyText, downloadImage } from '../lib/clipboard';
@@ -50,13 +53,18 @@ export function ImagesTab() {
   const accountName = useStudioStore((s) => s.accountName);
   const api = useStudioStore((s) => s.api);
   const geminiImageOpts = useStudioStore((s) => s.geminiImageOpts);
+  const referenceImages = useStudioStore((s) => s.referenceImages);
   const imagePrompts = draft.imagePrompts;
   const imageLoading = useStudioStore((s) => s.imageLoading);
   const imageErrors = useStudioStore((s) => s.imageErrors);
   const isBatchGeneratingImages = useStudioStore((s) => s.isBatchGeneratingImages);
 
   const setGeminiImageOpts = useStudioStore((s) => s.setGeminiImageOpts);
+  const addReferenceImage = useStudioStore((s) => s.addReferenceImage);
+  const removeReferenceImage = useStudioStore((s) => s.removeReferenceImage);
+  const clearReferenceImages = useStudioStore((s) => s.clearReferenceImages);
   const generateImageForPrompt = useStudioStore((s) => s.generateImageForPrompt);
+  const upscaleImageForPrompt = useStudioStore((s) => s.upscaleImageForPrompt);
   const generateAllMissingImages = useStudioStore((s) => s.generateAllMissingImages);
   const switchImageModelAndRetry = useStudioStore((s) => s.switchImageModelAndRetry);
   const setLocalImageForPrompt = useStudioStore((s) => s.setLocalImageForPrompt);
@@ -70,6 +78,7 @@ export function ImagesTab() {
   const showToast = useStudioStore((s) => s.showToast);
 
   const fileInputsRef = useRef<Record<number, HTMLInputElement | null>>({});
+  const refInputRef = useRef<HTMLInputElement | null>(null);
   const [editingSizeIdx, setEditingSizeIdx] = useState<number | null>(null);
 
   const spec = getPlatformSpec(platform);
@@ -118,6 +127,21 @@ export function ImagesTab() {
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setLocalImageForPrompt(idx, reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRefFileChange = (file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('请选择图片文件（PNG / JPG / WebP）', true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        addReferenceImage(reader.result);
       }
     };
     reader.readAsDataURL(file);
@@ -188,6 +212,72 @@ export function ImagesTab() {
               <option value="HIGH" className="bg-[#16171E]">深度思考</option>
             </select>
           </div>
+        </div>
+      )}
+
+      {/* 主角猫咪参考图垫图栏（仅 Gemini Nano Banana 3 支持多图参考保持角色一致） */}
+      {isGeminiMode && (
+        <div className="p-3 rounded-2xl bg-white/[0.025] border border-white/[0.07] space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-zinc-300 font-medium">主角猫咪参考图（垫图一致）</span>
+              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{referenceImages.length}/4</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {referenceImages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearReferenceImages}
+                  className="studio-focus px-2 py-0.5 rounded-lg text-[11px] text-zinc-400 hover:text-red-300 transition-colors"
+                >
+                  清空
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={referenceImages.length >= 4}
+                onClick={() => refInputRef.current?.click()}
+                className="studio-focus micro-press whitespace-nowrap glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-zinc-200 hover:text-white disabled:opacity-40"
+              >
+                <Plus className="w-3 h-3 text-[#F08A3C]" strokeWidth={1.8} />
+                <span>上传猫咪参考图</span>
+              </button>
+            </div>
+          </div>
+
+          <input
+            ref={refInputRef}
+            type="file"
+            accept="image/*"
+            aria-label="上传主角猫咪参考图"
+            className="hidden"
+            onChange={(e) => {
+              handleRefFileChange(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+
+          {referenceImages.length === 0 ? (
+            <p className="text-[11px] text-zinc-500">
+              上传自家猫咪实拍图（最多 4 张），AI 生图时自动参考外貌特征保持连载角色一致。
+            </p>
+          ) : (
+            <div className="flex items-center gap-2 pt-0.5 overflow-x-auto">
+              {referenceImages.map((src, i) => (
+                <div key={i} className="relative w-14 h-14 rounded-xl overflow-hidden border border-white/15 shrink-0 group">
+                  <img src={src} alt={`参考图 ${i + 1}`} className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    aria-label={`移除参考图 ${i + 1}`}
+                    onClick={() => removeReferenceImage(i)}
+                    className="absolute top-0.5 right-0.5 p-0.5 rounded-full bg-black/70 text-zinc-200 hover:text-red-300"
+                  >
+                    <X className="w-3 h-3" strokeWidth={2} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -488,21 +578,32 @@ export function ImagesTab() {
                     alt={item.label}
                     className="w-full h-40 object-cover rounded-xl border border-white/15 bg-black/30"
                   />
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => insertImageToArticle(idx)}
-                      className="studio-focus glass-cta-wechat flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
+                      className="studio-focus glass-cta-wechat flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap"
                     >
-                      <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <PlusCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                       <span>插入正文</span>
                     </button>
+                    {isGeminiMode && item.imageUrl.startsWith('data:') && (
+                      <button
+                        type="button"
+                        onClick={() => void upscaleImageForPrompt(idx, '2K')}
+                        title="使用 Nano Banana 3 无损超分至 2K 高清"
+                        className="studio-focus micro-press glass-btn inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[#FAD0AA] hover:text-white text-xs font-medium whitespace-nowrap"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>2K 超分</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleDownload(idx, item.imageUrl!, curWidth, curHeight)}
-                      className="studio-focus glass-btn inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-zinc-200 text-xs font-medium"
+                      className="studio-focus glass-btn inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-zinc-200 text-xs font-medium whitespace-nowrap"
                     >
-                      <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                       <span>下载</span>
                     </button>
                     <button

@@ -179,21 +179,52 @@ export function normalizeDraftContent(input: unknown): DraftContent {
   };
 }
 
+export interface ReportedUsage {
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+type OpenAiUsagePayload = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+};
+
+function emitOpenAiUsage(
+  usage: OpenAiUsagePayload | undefined,
+  model: string,
+  onUsage?: (u: ReportedUsage) => void,
+) {
+  if (!onUsage || !usage) return;
+  const promptTokens = Number(usage.prompt_tokens) || 0;
+  const completionTokens = Number(usage.completion_tokens) || 0;
+  const totalTokens = Number(usage.total_tokens) || promptTokens + completionTokens;
+  if (totalTokens > 0) {
+    onUsage({ model, promptTokens, completionTokens, totalTokens });
+  }
+}
+
 export async function chatGenerate(
   api: ApiConfig,
   systemPrompt: string,
   userPrompt: string,
-  opts: { signal?: AbortSignal; timeoutMs: number },
+  opts: { signal?: AbortSignal; timeoutMs: number; onUsage?: (u: ReportedUsage) => void },
 ): Promise<DraftContent> {
   const url = joinApiEndpoint(api.endpoint, 'chat/completions');
-  const data = await requestJson<{ choices?: Array<{ message?: { content?: string } }> }>(url, {
+  const model = api.model.trim() || DEFAULT_TEXT_MODEL;
+  const data = await requestJson<{
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: OpenAiUsagePayload;
+  }>(url, {
     method: 'POST',
     headers: authHeaders(api.key),
     signal: opts.signal,
     timeoutMs: opts.timeoutMs,
     useProxy: api.useProxy,
     body: JSON.stringify({
-      model: api.model.trim() || DEFAULT_TEXT_MODEL,
+      model,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -201,6 +232,7 @@ export async function chatGenerate(
       temperature: 0.75,
     }),
   });
+  emitOpenAiUsage(data?.usage, model, opts.onUsage);
   const raw = data?.choices?.[0]?.message?.content || '';
   if (!raw.trim()) throw new ApiError('模型未返回内容', { url });
   return normalizeDraftContent(extractJson(raw));
@@ -232,17 +264,21 @@ export async function chatPolishArticle(
   api: ApiConfig,
   article: string,
   instruction: string,
-  opts: { signal?: AbortSignal; timeoutMs: number },
+  opts: { signal?: AbortSignal; timeoutMs: number; onUsage?: (u: ReportedUsage) => void },
 ): Promise<string> {
   const url = joinApiEndpoint(api.endpoint, 'chat/completions');
-  const data = await requestJson<{ choices?: Array<{ message?: { content?: string } }> }>(url, {
+  const model = api.model.trim() || DEFAULT_TEXT_MODEL;
+  const data = await requestJson<{
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: OpenAiUsagePayload;
+  }>(url, {
     method: 'POST',
     headers: authHeaders(api.key),
     signal: opts.signal,
     timeoutMs: opts.timeoutMs,
     useProxy: api.useProxy,
     body: JSON.stringify({
-      model: api.model.trim() || DEFAULT_TEXT_MODEL,
+      model,
       messages: [
         {
           role: 'system',
@@ -254,6 +290,7 @@ export async function chatPolishArticle(
       temperature: 0.7,
     }),
   });
+  emitOpenAiUsage(data?.usage, model, opts.onUsage);
   const raw = (data?.choices?.[0]?.message?.content || '').trim();
   if (!raw) throw new ApiError('模型未返回润色结果', { url });
   return raw.replace(/^```(?:markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
@@ -264,17 +301,21 @@ export async function chatRegenerateTitles(
   api: ApiConfig,
   topic: string,
   summary: string,
-  opts: { signal?: AbortSignal; timeoutMs: number },
+  opts: { signal?: AbortSignal; timeoutMs: number; onUsage?: (u: ReportedUsage) => void },
 ): Promise<string[]> {
   const url = joinApiEndpoint(api.endpoint, 'chat/completions');
-  const data = await requestJson<{ choices?: Array<{ message?: { content?: string } }> }>(url, {
+  const model = api.model.trim() || DEFAULT_TEXT_MODEL;
+  const data = await requestJson<{
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: OpenAiUsagePayload;
+  }>(url, {
     method: 'POST',
     headers: authHeaders(api.key),
     signal: opts.signal,
     timeoutMs: opts.timeoutMs,
     useProxy: api.useProxy,
     body: JSON.stringify({
-      model: api.model.trim() || DEFAULT_TEXT_MODEL,
+      model,
       messages: [
         {
           role: 'system',
@@ -286,6 +327,7 @@ export async function chatRegenerateTitles(
       temperature: 0.85,
     }),
   });
+  emitOpenAiUsage(data?.usage, model, opts.onUsage);
   const raw = data?.choices?.[0]?.message?.content || '';
   const parsed = extractJson(raw) as { titles?: unknown };
   const titles = Array.isArray(parsed?.titles)

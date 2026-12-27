@@ -1,4 +1,7 @@
+import { useMemo } from 'react';
 import {
+  Activity,
+  CalendarDays,
   CheckSquare,
   FileText,
   History,
@@ -6,11 +9,13 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PenTool,
+  RefreshCw,
   Settings,
 } from 'lucide-react';
 import { DEFAULT_TEXT_MODEL } from '../constants';
 import { isApiReady } from '../lib/api';
 import { countWords } from '../lib/text';
+import { formatCompactTokens, summarizeUsage } from '../lib/usage';
 import { useStudioStore, type SubTab } from '../store/useStudioStore';
 
 export interface SidebarProps {
@@ -22,6 +27,7 @@ export interface SidebarProps {
 
 const PRIMARY_TABS: Array<{ id: SubTab; label: string; icon: typeof PenTool }> = [
   { id: 'compose', label: '选题与生成', icon: PenTool },
+  { id: 'planner', label: '热点排期', icon: CalendarDays },
   { id: 'titles', label: '标题与润色', icon: FileText },
   { id: 'images', label: '配图工作区', icon: ImageIcon },
   { id: 'checklist', label: '发布清单', icon: CheckSquare },
@@ -31,13 +37,18 @@ export function Sidebar({ collapsed, width, isResizing = false, onToggleCollapse
   const activeSubTab = useStudioStore((s) => s.activeSubTab);
   const api = useStudioStore((s) => s.api);
   const article = useStudioStore((s) => s.draft.article);
+  const usageRecords = useStudioStore((s) => s.usageRecords);
+  const gatewayQuota = useStudioStore((s) => s.gatewayQuota);
+  const isRefreshingUsage = useStudioStore((s) => s.isRefreshingUsage);
 
   const setActiveSubTab = useStudioStore((s) => s.setActiveSubTab);
   const setHistoryDrawerOpen = useStudioStore((s) => s.setHistoryDrawerOpen);
+  const refreshModelUsage = useStudioStore((s) => s.refreshModelUsage);
 
   const connected = isApiReady(api);
   const words = countWords(article);
   const effectiveWidth = collapsed ? 64 : width;
+  const usageSummary = useMemo(() => summarizeUsage(usageRecords), [usageRecords]);
 
   return (
     <aside
@@ -186,19 +197,64 @@ export function Sidebar({ collapsed, width, isResizing = false, onToggleCollapse
         </button>
 
         {collapsed ? (
-          <div
-            className="py-1 flex justify-center"
-            title={`${connected ? api.model || DEFAULT_TEXT_MODEL : '本地模式'} · ${words} 字`}
-          >
-            <span className={`w-2 h-2 rounded-full ${connected ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+          <div className="py-1 flex flex-col items-center gap-2">
+            <button
+              type="button"
+              aria-label="刷新模型消耗"
+              title={`今日消耗 ${formatCompactTokens(usageSummary.todayTokens)} tok（约 ${usageSummary.todayCredits} 积分）· 点击刷新`}
+              disabled={isRefreshingUsage}
+              onClick={() => void refreshModelUsage()}
+              className="studio-focus p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isRefreshingUsage ? 'animate-spin text-[#F08A3C]' : ''}`}
+                strokeWidth={1.75}
+              />
+            </button>
+            <span
+              className={`w-2 h-2 rounded-full ${connected ? 'bg-amber-400' : 'bg-emerald-400'}`}
+              title={`${connected ? api.model || DEFAULT_TEXT_MODEL : '本地模式'} · ${words} 字`}
+            />
           </div>
         ) : (
-          <div className="px-2.5 pt-1 flex items-center justify-between gap-2 text-xs text-zinc-500">
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-amber-400' : 'bg-emerald-400'}`} />
-              <span className="truncate">{connected ? api.model || DEFAULT_TEXT_MODEL : '本地模式'}</span>
-            </span>
-            <span className="font-mono text-[11px] tabular-nums shrink-0">{words} 字</span>
+          <div className="space-y-2 pt-1">
+            {/* 实时模型消耗条 + 手动刷新 */}
+            <div className="px-2.5 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('settings')}
+                title="点击查看消耗明细"
+                className="studio-focus flex items-center gap-1.5 min-w-0 text-left text-zinc-400 hover:text-zinc-100 transition-colors"
+              >
+                <Activity className="w-3.5 h-3.5 text-[#F08A3C] shrink-0" strokeWidth={1.75} />
+                <span className="truncate font-mono tabular-nums">
+                  {gatewayQuota?.supported && typeof gatewayQuota.usedUsd === 'number'
+                    ? `已消耗 $${gatewayQuota.usedUsd.toFixed(4)}`
+                    : `今日 ${formatCompactTokens(usageSummary.todayTokens)} tok`}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label="手动刷新模型消耗"
+                title="手动刷新模型消耗"
+                disabled={isRefreshingUsage}
+                onClick={() => void refreshModelUsage()}
+                className="studio-focus p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] disabled:opacity-50 shrink-0 transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${isRefreshingUsage ? 'animate-spin text-[#F08A3C]' : ''}`}
+                  strokeWidth={1.8}
+                />
+              </button>
+            </div>
+
+            <div className="px-2.5 flex items-center justify-between gap-2 text-xs text-zinc-500">
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${connected ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                <span className="truncate">{connected ? api.model || DEFAULT_TEXT_MODEL : '本地模式'}</span>
+              </span>
+              <span className="font-mono text-[11px] tabular-nums shrink-0">{words} 字</span>
+            </div>
           </div>
         )}
       </div>

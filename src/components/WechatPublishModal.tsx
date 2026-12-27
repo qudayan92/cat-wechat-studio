@@ -25,6 +25,7 @@ export function WechatPublishModal({ open, onClose }: WechatPublishModalProps) {
   const footerCta = useStudioStore((s) => s.footerCta);
   const themeKey = useStudioStore((s) => s.theme);
   const showToast = useStudioStore((s) => s.showToast);
+  const markActiveSchedulePublished = useStudioStore((s) => s.markActiveSchedulePublished);
 
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [appId, setAppId] = useState(() => loadStorage<{ appId?: string }>(WECHAT_CREDS_KEY, {}).appId || '');
@@ -128,6 +129,7 @@ export function WechatPublishModal({ open, onClose }: WechatPublishModalProps) {
           });
           showToast('草稿箱预演校验通过');
         } else {
+          markActiveSchedulePublished();
           setStatus({ type: 'ok', text: `已成功推送到微信公众号草稿箱（media_id: ${res.mediaId}）` });
           showToast('已推送至微信草稿箱');
         }

@@ -11,6 +11,9 @@ export const STORAGE_KEYS = {
   LAYOUT: 'cat_wechat_studio_layout_v2',
   WECHAT_CREDS: 'cat_wechat_studio_mp_creds_v2',
   PLATFORM: 'cat_wechat_studio_platform_v2',
+  SCHEDULE: 'cat_wechat_studio_schedule_v2',
+  PLATFORM_TONES: 'cat_wechat_studio_platform_tones_v2',
+  USAGE: 'cat_wechat_studio_usage_v2',
 } as const;
 
 export function loadStorage<T>(key: string, fallback: T): T {

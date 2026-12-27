@@ -1,14 +1,17 @@
-import { useState } from 'react';
-import { Bookmark, Check, Loader2, Shuffle, Square, Terminal, X } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Bookmark, Check, Loader2, Plus, RotateCcw, Shuffle, Square, Terminal, X } from 'lucide-react';
 import { TONE_META, TONES, TOPIC_TEMPLATES } from '../constants';
 import { copyText } from '../lib/clipboard';
-import { getPlatformSpec, PLATFORMS } from '../lib/platforms';
+import { getDefaultPlatformTones, getPlatformSpec, PLATFORMS } from '../lib/platforms';
 import { buildMasterPrompt } from '../lib/prompt';
 import { useStudioStore } from '../store/useStudioStore';
+import type { Tone } from '../types';
 
 export function PromptConsole() {
   const platform = useStudioStore((s) => s.platform);
   const tone = useStudioStore((s) => s.tone);
+  const activeToneOptionId = useStudioStore((s) => s.activeToneOptionId);
+  const platformTones = useStudioStore((s) => s.platformTones);
   const topic = useStudioStore((s) => s.topic);
   const wordCount = useStudioStore((s) => s.wordCount);
   const angle = useStudioStore((s) => s.angle);
@@ -19,6 +22,10 @@ export function PromptConsole() {
 
   const setPlatform = useStudioStore((s) => s.setPlatform);
   const setTone = useStudioStore((s) => s.setTone);
+  const selectPlatformTone = useStudioStore((s) => s.selectPlatformTone);
+  const addPlatformTone = useStudioStore((s) => s.addPlatformTone);
+  const deletePlatformTone = useStudioStore((s) => s.deletePlatformTone);
+  const resetPlatformTones = useStudioStore((s) => s.resetPlatformTones);
   const setTopic = useStudioStore((s) => s.setTopic);
   const shuffleTemplates = useStudioStore((s) => s.shuffleTemplates);
   const setWordCount = useStudioStore((s) => s.setWordCount);
@@ -31,9 +38,16 @@ export function PromptConsole() {
   const showToast = useStudioStore((s) => s.showToast);
 
   const [showSaved, setShowSaved] = useState(false);
+  const [manageTones, setManageTones] = useState(false);
+  const [newToneLabel, setNewToneLabel] = useState('');
+  const [newToneBase, setNewToneBase] = useState<Tone>('science');
   const [shuffleRot, setShuffleRot] = useState(0);
   const [promptCopied, setPromptCopied] = useState(false);
   const isCurrentSaved = savedTopics.some((t) => t.text === topic.trim());
+
+  const currentTones = platformTones[platform] || getDefaultPlatformTones(platform);
+  const activeToneOpt = currentTones.find((t) => t.id === activeToneOptionId) || currentTones[0];
+  const currentAngles = activeToneOpt?.angles?.length ? activeToneOpt.angles : TONE_META[tone].angles;
 
   const templates = TOPIC_TEMPLATES[tone];
   const visibleTemplates = Array.from({ length: Math.min(3, templates.length) }, (_, i) => {
@@ -45,10 +59,19 @@ export function PromptConsole() {
     shuffleTemplates();
   };
 
+  const handleAddToneSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newToneLabel.trim()) return;
+    addPlatformTone(newToneLabel, newToneBase);
+    setNewToneLabel('');
+  };
+
   const spec = getPlatformSpec(platform);
 
   const handleCopyPrompt = async () => {
-    const ok = await copyText(buildMasterPrompt({ platform, topic, tone, wordCount, angle }));
+    const ok = await copyText(
+      buildMasterPrompt({ platform, topic, tone, toneLabel: activeToneOpt?.label, wordCount, angle }),
+    );
     if (ok) {
       setPromptCopied(true);
       setTimeout(() => setPromptCopied(false), 1500);
@@ -93,40 +116,121 @@ export function PromptConsole() {
           </p>
         </div>
 
-        {/* 内容调性 */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-medium text-zinc-400">内容调性</span>
-            <button
-              type="button"
-              onClick={handleShuffle}
-              className="studio-focus micro-press inline-flex items-center gap-1.5 px-2 py-1 -mr-2 rounded-lg text-xs text-zinc-400 hover:text-white hover:bg-white/[0.06]"
-            >
-              <Shuffle
-                className="w-3.5 h-3.5 transition-transform duration-300 ease-out"
-                style={{ transform: `rotate(${shuffleRot}deg)` }}
-                strokeWidth={1.65}
-              />
-              <span>换一批</span>
-            </button>
+        {/* 内容调性（随平台定位自动切换，支持手动增删） */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-zinc-400">内容调性</span>
+              <span className="text-[11px] text-zinc-500">· {spec.shortName}定位</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setManageTones((v) => !v)}
+                className={`studio-focus inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs border transition-colors ${
+                  manageTones
+                    ? 'accent-chip-active'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.06] border-transparent'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>{manageTones ? '完成' : '增删调性'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleShuffle}
+                className="studio-focus micro-press inline-flex items-center gap-1.5 px-2 py-1 -mr-2 rounded-lg text-xs text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+              >
+                <Shuffle
+                  className="w-3.5 h-3.5 transition-transform duration-300 ease-out"
+                  style={{ transform: `rotate(${shuffleRot}deg)` }}
+                  strokeWidth={1.65}
+                />
+                <span>换一批</span>
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl glass-segmented">
-            {TONES.map((t) => {
-              const active = t === tone;
+
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={`${spec.name}内容调性`}>
+            {currentTones.map((item) => {
+              const active = item.id === activeToneOpt?.id;
               return (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setTone(t)}
-                  className={`studio-focus py-2 px-3 rounded-lg text-xs font-medium transition-colors ${
-                    active ? 'glass-thumb-active' : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+                <div
+                  key={item.id}
+                  className={`inline-flex items-center rounded-xl border transition-colors ${
+                    active
+                      ? 'glass-thumb-active'
+                      : 'glass-subcard text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.07]'
                   }`}
                 >
-                  {TONE_META[t].label}
-                </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => selectPlatformTone(item.id)}
+                    className={`studio-focus micro-press py-1.5 text-xs font-medium whitespace-nowrap ${
+                      manageTones && currentTones.length > 1 ? 'pl-3 pr-1.5' : 'px-3.5'
+                    } ${active ? 'text-white' : ''}`}
+                  >
+                    {item.label}
+                  </button>
+                  {manageTones && currentTones.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={`删除调性 ${item.label}`}
+                      onClick={() => deletePlatformTone(item.id)}
+                      className="studio-focus pr-2 pl-0.5 py-1.5 text-zinc-400 hover:text-red-300 transition-colors"
+                    >
+                      <X className="w-3 h-3" strokeWidth={1.85} />
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
+
+          {manageTones && (
+            <form
+              onSubmit={handleAddToneSubmit}
+              className="p-2.5 rounded-xl bg-black/25 border border-white/[0.08] flex flex-wrap items-center gap-2 panel-enter"
+            >
+              <input
+                type="text"
+                aria-label="新增调性名称"
+                value={newToneLabel}
+                onChange={(e) => setNewToneLabel(e.target.value)}
+                placeholder={`为${spec.shortName}新增调性（如：成分测评）`}
+                className="studio-focus glass-input flex-1 min-w-[160px] px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+              />
+              <select
+                aria-label="底层风格基调"
+                value={newToneBase}
+                onChange={(e) => setNewToneBase(e.target.value as Tone)}
+                className="studio-focus glass-input px-2.5 py-1.5 rounded-lg text-xs text-zinc-200"
+              >
+                {TONES.map((t) => (
+                  <option key={t} value={t} className="bg-[#16171E]">
+                    基调：{TONE_META[t].label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                className="studio-focus micro-press glass-cta-primary px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap"
+              >
+                添加
+              </button>
+              <button
+                type="button"
+                onClick={resetPlatformTones}
+                title="恢复当前平台默认调性"
+                className="studio-focus glass-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-zinc-300 hover:text-white whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+                <span>恢复默认</span>
+              </button>
+            </form>
+          )}
         </div>
 
         {/* 选题 */}
@@ -276,7 +380,7 @@ export function PromptConsole() {
               className="studio-focus glass-input w-full px-3 py-2 rounded-xl text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors"
             />
             <div className="flex flex-wrap gap-1.5 mt-2">
-              {TONE_META[tone].angles.map((ang) => {
+              {currentAngles.map((ang) => {
                 const active = angle === ang;
                 return (
                   <button

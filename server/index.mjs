@@ -357,6 +357,78 @@ export function createApiServer(options = {}) {
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/usage/gateway') {
+        const body = await readJsonBody(req);
+        const apiKey = String(body.apiKey || process.env.APIZ_API_KEY || '').trim();
+        const rawBase = String(body.endpoint || process.env.APIZ_BASE_URL || 'https://api.apiz.ai').trim();
+        const root = rawBase.replace(/\/+$/, '').replace(/\/(v1beta|v1)(\/.*)?$/i, '');
+        const checkedAt = Date.now();
+
+        if (!apiKey) {
+          return sendJson(res, 200, {
+            ok: true,
+            supported: false,
+            note: '未配置 API Key，当前仅统计本机实测调用消耗',
+            checkedAt,
+          });
+        }
+
+        const headers = { Authorization: `Bearer ${apiKey}` };
+        const fetchWithTimeout = async (targetUrl) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 8000);
+          try {
+            const r = await fetch(targetUrl, { method: 'GET', headers, signal: ctrl.signal });
+            if (!r.ok) return null;
+            return await r.json().catch(() => null);
+          } catch {
+            return null;
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        // 兼容 OpenAI / One-API / New-API 标准账单查询端点
+        const [subJson, usageJson] = await Promise.all([
+          fetchWithTimeout(`${root}/v1/dashboard/billing/subscription`),
+          fetchWithTimeout(`${root}/v1/dashboard/billing/usage`),
+        ]);
+
+        const totalUsd =
+          typeof subJson?.hard_limit_usd === 'number'
+            ? Number(subJson.hard_limit_usd.toFixed(4))
+            : typeof subJson?.system_hard_limit_usd === 'number'
+              ? Number(subJson.system_hard_limit_usd.toFixed(4))
+              : null;
+        const usedUsd =
+          typeof usageJson?.total_usage === 'number'
+            ? Number((usageJson.total_usage / 100).toFixed(4))
+            : null;
+
+        if (totalUsd !== null || usedUsd !== null) {
+          const remainingUsd =
+            totalUsd !== null && usedUsd !== null ? Number(Math.max(0, totalUsd - usedUsd).toFixed(4)) : null;
+          return sendJson(res, 200, {
+            ok: true,
+            supported: true,
+            source: root,
+            totalUsd,
+            usedUsd,
+            remainingUsd,
+            note: '已实时同步网关账单额度',
+            checkedAt,
+          });
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          supported: false,
+          source: root,
+          note: '当前令牌网关未开放账单余额接口，已实时展示本机采集的模型 Token 与积分消耗',
+          checkedAt,
+        });
+      }
+
       if (req.method === 'GET' && pathname === '/api/workspace') {
         if (memoryWorkspace) {
           return sendJson(res, 200, { ok: true, exists: Boolean(memorySnapshot), data: memorySnapshot });
@@ -387,6 +459,7 @@ export function createApiServer(options = {}) {
           activeProfileId: typeof body.activeProfileId === 'string' ? body.activeProfileId : '',
           savedTopics: Array.isArray(body.savedTopics) ? body.savedTopics : [],
           checklist: Array.isArray(body.checklist) ? body.checklist : [],
+          schedule: Array.isArray(body.schedule) ? body.schedule : [],
         };
         if (memoryWorkspace) {
           memorySnapshot = sanitized;
