@@ -19,6 +19,7 @@ import {
   type PlatformId,
 } from '../lib/platforms';
 import { buildWeeklySchedulePlan, getWeekDates } from '../lib/hotspots';
+import { createDefaultDouyinCard } from '../lib/douyinCard';
 import {
   estimateCredits,
   fetchGatewayQuota,
@@ -32,10 +33,12 @@ import {
   CHAT_TIMEOUT_MS,
   DEFAULT_ACCOUNT,
   DEFAULT_API,
+  DEFAULT_CAT_PROFILES,
   DEFAULT_CHECKLIST,
   DEFAULT_FOOTER_CTA,
   DEFAULT_IMAGE_MODEL,
   DEFAULT_PROFILES,
+  DEFAULT_SNIPPETS,
   DEFAULT_TEXT_MODEL,
   HISTORY_LIMIT,
   IMAGE_TIMEOUT_MS,
@@ -45,6 +48,7 @@ import {
 import {
   ApiError,
   chatGenerate,
+  chatGenerateDouyinCard,
   chatPolishArticle,
   chatRegenerateTitles,
   classifyModels,
@@ -53,6 +57,8 @@ import {
   isApiReady,
   isModelError,
 } from '../lib/api';
+import type { CustomAuditRules } from '../lib/audit';
+import { DEAI_LLM_INSTRUCTION, detectAiFlavor, humanizeArticleLocally } from '../lib/deai';
 import {
   desensitizeText,
   generateAltTitles,
@@ -62,14 +68,17 @@ import {
   type PolishMode,
 } from '../lib/polish';
 import { IMG_TOKEN_PREFIX } from '../lib/markdown';
-import { buildMasterPrompt, buildSystemPrompt } from '../lib/prompt';
+import { applyCatVisualToPrompt, buildMasterPrompt, buildSystemPrompt } from '../lib/prompt';
 import { loadStorage, saveStorage, STORAGE_KEYS } from '../lib/storage';
 import { uid } from '../lib/text';
 import { generateZeroKeyDraft } from '../lib/zeroKeyEngine';
 import type {
   AccountProfile,
   ApiConfig,
+  CatProfile,
   ChecklistItem,
+  DouyinCardSpec,
+  DouyinPlayType,
   Draft,
   DraftContent,
   ImageError,
@@ -77,14 +86,18 @@ import type {
   PlatformToneOption,
   SavedTopic,
   ScheduleItem,
+  ScheduleMetrics,
   ScheduleStatus,
+  SnippetCategory,
+  SnippetItem,
   TextError,
   ThemeKey,
   Tone,
   WordCount,
 } from '../types';
 
-export type SubTab = 'compose' | 'planner' | 'titles' | 'images' | 'checklist' | 'settings';
+export type SubTab = 'compose' | 'planner' | 'tools' | 'titles' | 'images' | 'checklist' | 'settings';
+export type SettingsSection = 'api' | 'usage' | 'wechat' | 'prefs' | 'data';
 export type MobileTab = 'editor' | 'preview';
 
 export interface ToastState {
@@ -173,10 +186,14 @@ interface StudioState {
   activeProfileId: string;
   directEdit: boolean;
 
-  // 选题收藏库与内容排期
+  // 选题收藏库、内容排期与常用素材库
   savedTopics: SavedTopic[];
   schedule: ScheduleItem[];
   activeScheduleId: string | null;
+  snippets: SnippetItem[];
+  catProfiles: CatProfile[];
+  activeCatId: string | null;
+  douyinCard: DouyinCardSpec;
 
   // 当前稿件与历史记录
   draft: Draft;
@@ -192,14 +209,16 @@ interface StudioState {
   /** 主角猫咪参考图（data URLs，最多 4 张，用于 Nano Banana 3 图生图保持猫咪形象一致） */
   referenceImages: string[];
 
-  // 模型实时消耗监控
+  // 模型实时消耗监控与自定义合规词库
   usageRecords: UsageRecord[];
   gatewayQuota: GatewayQuotaSnapshot | null;
   isRefreshingUsage: boolean;
   usageLastRefreshedAt: number | null;
+  auditRules: CustomAuditRules;
 
   // 异步状态
   isGenerating: boolean;
+  isGeneratingDouyinCard: boolean;
   isAdapting: boolean;
   isBatchGeneratingImages: boolean;
   isPolishing: boolean;
@@ -212,6 +231,7 @@ interface StudioState {
 
   // 界面状态
   activeSubTab: SubTab;
+  settingsSection: SettingsSection;
   mobileTab: MobileTab;
   apiModalOpen: boolean;
   historyDrawerOpen: boolean;
@@ -237,13 +257,25 @@ interface StudioState {
   deleteSavedTopic: (id: string) => void;
   addScheduleItem: (input: { date: string; topic: string; platform: PlatformId; tone: Tone }) => ScheduleItem;
   updateScheduleStatus: (id: string, status: ScheduleStatus) => void;
+  updateScheduleMetrics: (id: string, metrics: Omit<ScheduleMetrics, 'updatedAt'>) => void;
   deleteScheduleItem: (id: string) => void;
   fillWeekSchedule: (anchorIso: string) => number;
   startWritingFromSchedule: (id: string) => void;
   markActiveSchedulePublished: () => void;
+  addSnippet: (title: string, category: SnippetCategory, content: string) => void;
+  deleteSnippet: (id: string) => void;
+  insertSnippetToArticle: (id: string) => void;
+  selectCatProfile: (id: string | null) => void;
+  addCatProfile: (input: Omit<CatProfile, 'id'>) => void;
+  deleteCatProfile: (id: string) => void;
+  setDouyinPlayType: (playType: DouyinPlayType) => void;
+  updateDouyinCard: (updater: (cur: DouyinCardSpec) => DouyinCardSpec) => void;
+  resetDouyinCardForTopic: () => void;
+  generateDouyinCardWithAi: () => Promise<void>;
   toggleDirectEdit: (force?: boolean) => void;
 
   setActiveSubTab: (tab: SubTab) => void;
+  openSettingsSection: (section: SettingsSection) => void;
   setMobileTab: (tab: MobileTab) => void;
   setApiModalOpen: (open: boolean) => void;
   setHistoryDrawerOpen: (open: boolean) => void;
@@ -256,12 +288,17 @@ interface StudioState {
   updateArticle: (value: string) => void;
 
   generateDraft: () => Promise<void>;
+  applyGeneratedContentAsDraft: (
+    content: DraftContent,
+    meta: { topic: string; tone?: Tone; source: string },
+  ) => void;
   adaptCurrentDraftToPlatform: (targetPlatform: PlatformId) => Promise<void>;
   cancelGenerate: () => void;
   switchTextModelAndRetry: (model: string) => Promise<void>;
 
   regenerateTitles: () => Promise<void>;
   polishArticle: (mode: PolishMode) => Promise<void>;
+  deaiArticle: () => Promise<void>;
   autoSplitParagraphs: () => void;
   autoDesensitize: () => void;
   undoLastOptimization: () => void;
@@ -276,6 +313,8 @@ interface StudioState {
   generateAllMissingImages: () => Promise<void>;
   switchImageModelAndRetry: (idx: number, model: string) => Promise<void>;
   setLocalImageForPrompt: (idx: number, dataUrl: string, toastText?: string) => void;
+  applyImageOverlay: (idx: number, composedDataUrl: string) => void;
+  restoreOriginalImage: (idx: number) => void;
   updateImagePrompt: (idx: number, text: string) => void;
   updateImageAspectRatio: (idx: number, aspectRatio: GeminiAspectRatio) => void;
   updateImageSizeSpec: (
@@ -305,6 +344,10 @@ interface StudioState {
   recordModelUsage: (entry: Omit<UsageRecord, 'id' | 'timestamp' | 'estimatedCredits'>) => void;
   refreshModelUsage: (silent?: boolean) => Promise<void>;
   clearUsageRecords: () => void;
+  addCustomBlockedTerm: (term: string) => void;
+  removeCustomBlockedTerm: (term: string) => void;
+  addAllowListTerm: (term: string) => void;
+  removeAllowListTerm: (term: string) => void;
 }
 
 const initialDraft = initInitialDraft();
@@ -349,6 +392,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   savedTopics: loadStorage<SavedTopic[]>(STORAGE_KEYS.SAVED_TOPICS, []),
   schedule: loadStorage<ScheduleItem[]>(STORAGE_KEYS.SCHEDULE, []),
   activeScheduleId: null,
+  snippets: loadStorage<SnippetItem[]>(STORAGE_KEYS.SNIPPETS, DEFAULT_SNIPPETS),
+  catProfiles: (() => {
+    const saved = loadStorage<CatProfile[]>(STORAGE_KEYS.CAT_PROFILES, DEFAULT_CAT_PROFILES);
+    return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_CAT_PROFILES;
+  })(),
+  activeCatId: loadStorage<string | null>(STORAGE_KEYS.ACTIVE_CAT, null),
+  douyinCard: loadStorage<DouyinCardSpec>(STORAGE_KEYS.DOUYIN_CARD, createDefaultDouyinCard('quiz')),
 
   draft: initialDraft,
   history: loadStorage<Draft[]>(STORAGE_KEYS.HISTORY, []),
@@ -370,8 +420,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   gatewayQuota: null,
   isRefreshingUsage: false,
   usageLastRefreshedAt: null,
+  auditRules: loadStorage<CustomAuditRules>(STORAGE_KEYS.AUDIT_RULES, { extraBlocked: [], allowList: [] }),
 
   isGenerating: false,
+  isGeneratingDouyinCard: false,
   isAdapting: false,
   isBatchGeneratingImages: false,
   isPolishing: false,
@@ -383,6 +435,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   imageErrors: {},
 
   activeSubTab: 'compose',
+  settingsSection: 'api',
   mobileTab: 'editor',
   apiModalOpen: false,
   historyDrawerOpen: false,
@@ -670,6 +723,34 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ schedule: next });
   },
 
+  updateScheduleMetrics: (id, metrics) => {
+    const clean: ScheduleMetrics = {
+      views: Math.max(0, Math.round(Number(metrics.views) || 0)),
+      likes: Math.max(0, Math.round(Number(metrics.likes) || 0)),
+      collects: Math.max(0, Math.round(Number(metrics.collects) || 0)),
+      comments: Math.max(0, Math.round(Number(metrics.comments) || 0)),
+      followers: Math.max(0, Math.round(Number(metrics.followers) || 0)),
+      landingClicks:
+        typeof metrics.landingClicks === 'number' && metrics.landingClicks >= 0
+          ? Math.round(metrics.landingClicks)
+          : undefined,
+      note: metrics.note?.trim() || undefined,
+      updatedAt: Date.now(),
+    };
+    const next = get().schedule.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            status: 'published' as ScheduleStatus,
+            metrics: clean,
+          }
+        : item,
+    );
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+    get().showToast('已保存发布数据复盘');
+  },
+
   deleteScheduleItem: (id) => {
     const next = get().schedule.filter((item) => item.id !== id);
     saveStorage(STORAGE_KEYS.SCHEDULE, next);
@@ -744,6 +825,157 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ schedule: next });
   },
 
+  addSnippet: (title, category, content) => {
+    const cleanTitle = title.trim();
+    const cleanContent = content.trim();
+    if (!cleanTitle || !cleanContent) {
+      get().showToast('请填写素材名称与正文内容', true);
+      return;
+    }
+    const item: SnippetItem = {
+      id: uid('snp'),
+      title: cleanTitle,
+      category,
+      content: cleanContent,
+    };
+    const next = [item, ...get().snippets];
+    saveStorage(STORAGE_KEYS.SNIPPETS, next);
+    set({ snippets: next });
+    get().showToast(`已保存素材「${cleanTitle}」`);
+  },
+
+  deleteSnippet: (id) => {
+    const next = get().snippets.filter((s) => s.id !== id);
+    saveStorage(STORAGE_KEYS.SNIPPETS, next);
+    set({ snippets: next });
+    get().showToast('已删除该素材');
+  },
+
+  insertSnippetToArticle: (id) => {
+    const found = get().snippets.find((s) => s.id === id);
+    if (!found) return;
+    const { draft } = get();
+    const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextArticle = `${draft.article.trim()}\n\n${found.content}`;
+    const nextDraft = { ...draft, article: nextArticle };
+    persistDraft(nextDraft);
+    set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+    get().showToast(`已将「${found.title}」插入文末（可撤销）`);
+  },
+
+  selectCatProfile: (id) => {
+    saveStorage(STORAGE_KEYS.ACTIVE_CAT, id);
+    set({ activeCatId: id });
+    if (id) {
+      const cat = get().catProfiles.find((c) => c.id === id);
+      if (cat) get().showToast(`已选定出镜主角「${cat.name}」，生成文案与配图将自动带入`);
+    } else {
+      get().showToast('已取消指定出镜猫咪');
+    }
+  },
+
+  addCatProfile: (input) => {
+    const name = input.name.trim();
+    if (!name) {
+      get().showToast('请输入猫咪名字', true);
+      return;
+    }
+    const created: CatProfile = {
+      id: uid('cat'),
+      name,
+      breed: input.breed.trim() || '中华田园猫',
+      age: input.age.trim() || '2岁',
+      personality: input.personality.trim() || '粘人、贪吃',
+      visualPrompt: input.visualPrompt.trim() || `a cute domestic cat named ${name}`,
+    };
+    const next = [...get().catProfiles, created];
+    saveStorage(STORAGE_KEYS.CAT_PROFILES, next);
+    saveStorage(STORAGE_KEYS.ACTIVE_CAT, created.id);
+    set({ catProfiles: next, activeCatId: created.id });
+    get().showToast(`已新增并选定主角猫咪「${created.name}」`);
+  },
+
+  deleteCatProfile: (id) => {
+    const next = get().catProfiles.filter((c) => c.id !== id);
+    const nextActive = get().activeCatId === id ? null : get().activeCatId;
+    saveStorage(STORAGE_KEYS.CAT_PROFILES, next);
+    saveStorage(STORAGE_KEYS.ACTIVE_CAT, nextActive);
+    set({ catProfiles: next, activeCatId: nextActive });
+    get().showToast('已删除该猫咪档案');
+  },
+
+  setDouyinPlayType: (playType) => {
+    const { topic, catProfiles, activeCatId } = get();
+    const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
+    const next = createDefaultDouyinCard(playType, topic, activeCat);
+    saveStorage(STORAGE_KEYS.DOUYIN_CARD, next);
+    set({ douyinCard: next });
+    get().showToast('已切换抖音兴趣卡玩法模板（卡面与落地页已同步）');
+  },
+
+  updateDouyinCard: (updater) => {
+    const next = updater(get().douyinCard);
+    saveStorage(STORAGE_KEYS.DOUYIN_CARD, next);
+    set({ douyinCard: next });
+  },
+
+  resetDouyinCardForTopic: () => {
+    const { douyinCard, topic, catProfiles, activeCatId } = get();
+    const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
+    const next = createDefaultDouyinCard(douyinCard.playType, topic, activeCat);
+    saveStorage(STORAGE_KEYS.DOUYIN_CARD, next);
+    set({ douyinCard: next });
+    get().showToast('已按当前选题与主角猫咪重建兴趣卡方案');
+  },
+
+  generateDouyinCardWithAi: async () => {
+    const { api, douyinCard, topic, catProfiles, activeCatId, isGeneratingDouyinCard } = get();
+    if (isGeneratingDouyinCard) return;
+    const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
+
+    if (!isApiReady(api)) {
+      const next = createDefaultDouyinCard(douyinCard.playType, topic, activeCat);
+      saveStorage(STORAGE_KEYS.DOUYIN_CARD, next);
+      set({ douyinCard: next });
+      get().showToast('已按当前选题本地生成抖音兴趣卡方案（配置文本 API 后支持 AI 深度定制）');
+      return;
+    }
+
+    set({ isGeneratingDouyinCard: true });
+    try {
+      const next = await chatGenerateDouyinCard(
+        api,
+        { topic, playType: douyinCard.playType, catProfile: activeCat },
+        {
+          timeoutMs: CHAT_TIMEOUT_MS,
+          onUsage: (u) =>
+            get().recordModelUsage({
+              model: u.model,
+              kind: 'text',
+              promptTokens: u.promptTokens,
+              completionTokens: u.completionTokens,
+              imageTokens: 0,
+              totalTokens: u.totalTokens,
+              detail: 'AI 定制抖音兴趣卡',
+            }),
+        },
+      );
+      saveStorage(STORAGE_KEYS.DOUYIN_CARD, next);
+      set({ douyinCard: next });
+      get().showToast('AI 已为你定制生成「卡面 + 落地页」双结构兴趣卡');
+    } catch (err) {
+      const fallback = createDefaultDouyinCard(douyinCard.playType, topic, activeCat);
+      saveStorage(STORAGE_KEYS.DOUYIN_CARD, fallback);
+      set({ douyinCard: fallback });
+      get().showToast(
+        `AI 定制失败，已回退本地模板：${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    } finally {
+      set({ isGeneratingDouyinCard: false });
+    }
+  },
+
   toggleDirectEdit: (force) => {
     const next = typeof force === 'boolean' ? force : !get().directEdit;
     set({ directEdit: next });
@@ -753,11 +985,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   setActiveSubTab: (activeSubTab) => set({ activeSubTab }),
+  openSettingsSection: (settingsSection) => set({ activeSubTab: 'settings', settingsSection }),
   setMobileTab: (mobileTab) => set({ mobileTab }),
   setApiModalOpen: (apiModalOpen) =>
     set((s) => ({
       apiModalOpen: false,
       activeSubTab: apiModalOpen ? 'settings' : s.activeSubTab,
+      settingsSection: apiModalOpen ? 'api' : s.settingsSection,
     })),
   setHistoryDrawerOpen: (historyDrawerOpen) => set({ historyDrawerOpen }),
 
@@ -805,21 +1039,36 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   generateDraft: async () => {
-    const { api, platform, topic, tone, activeToneOptionId, platformTones, wordCount, angle, history } = get();
+    const {
+      api,
+      platform,
+      topic,
+      tone,
+      activeToneOptionId,
+      platformTones,
+      wordCount,
+      angle,
+      history,
+      catProfiles,
+      activeCatId,
+    } = get();
     const spec = getPlatformSpec(platform);
     const activeToneOpt = (platformTones[platform] || []).find((t) => t.id === activeToneOptionId);
-    const params = { platform, topic, tone, toneLabel: activeToneOpt?.label, wordCount, angle };
+    const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
+    const params = { platform, topic, tone, toneLabel: activeToneOpt?.label, wordCount, angle, catProfile: activeCat };
 
     const commitDraft = (content: DraftContent, source: string) => {
       const normalizedPrompts = spec.imageSlots.map((slot, idx) => {
         const src = content.imagePrompts[idx];
+        const baseText = src?.text || `Editorial cat visual for ${spec.name}, ${slot.styleHint}`;
+        const promptText = applyCatVisualToPrompt(baseText, activeCat?.visualPrompt);
         return {
           label: src?.label || slot.label,
           aspectRatio: src?.aspectRatio || slot.aspectRatio,
           width: src?.width || slot.width,
           height: src?.height || slot.height,
           isCustomSize: false,
-          text: src?.text || `Editorial cat visual for ${spec.name}, ${slot.styleHint}`,
+          text: promptText,
           imageUrl: src?.imageUrl,
         };
       });
@@ -927,6 +1176,30 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     saveStorage(STORAGE_KEYS.API, nextApi);
     set({ api: nextApi, textError: null });
     await get().generateDraft();
+  },
+
+  applyGeneratedContentAsDraft: (content, meta) => {
+    const { platform, tone, history } = get();
+    const spec = getPlatformSpec(platform);
+    const nextDraft = createDraftFromContent(content, {
+      topic: meta.topic.trim() || '猫宠垂类专题',
+      tone: meta.tone ?? tone,
+      platform,
+      source: meta.source,
+    });
+    const nextHistory = [nextDraft, ...history.filter((h) => h.id !== nextDraft.id)].slice(0, HISTORY_LIMIT);
+    persistDraft(nextDraft);
+    persistHistory(nextHistory);
+    set({
+      draft: nextDraft,
+      topic: nextDraft.topic,
+      tone: nextDraft.tone,
+      history: nextHistory,
+      directEdit: false,
+      imageLoading: {},
+      imageErrors: {},
+    });
+    get().showToast(`已生成【${spec.name}】稿件并同步至右侧预览`);
   },
 
   adaptCurrentDraftToPlatform: async (targetPlatform) => {
@@ -1055,6 +1328,59 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       get().showToast(`润色失败：${msg}`, true);
+    } finally {
+      set({ isPolishing: false });
+    }
+  },
+
+  deaiArticle: async () => {
+    const { api, draft, snippets } = get();
+    const beforeScore = detectAiFlavor(draft.article).riskScore;
+    const snapshot = { titles: [...draft.titles], article: draft.article };
+    const catProfile = snippets.find((s) => s.category === 'profile')?.content;
+
+    if (!isApiReady(api)) {
+      const { result, changesCount } = humanizeArticleLocally(draft.article, catProfile);
+      const afterScore = detectAiFlavor(result).riskScore;
+      const nextDraft = { ...draft, article: result };
+      persistDraft(nextDraft);
+      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      get().showToast(
+        changesCount > 0
+          ? `已去 AI 味（风险指数 ${beforeScore} → ${afterScore}，可撤销）`
+          : `当前正文已较自然（风险指数 ${afterScore}）`,
+      );
+      return;
+    }
+
+    set({ isPolishing: true });
+    try {
+      const profileHint = catProfile ? `\n5. 如契合语境，可自然融入自家猫咪信息：${catProfile}` : '';
+      const rewritten = await chatPolishArticle(api, draft.article, `${DEAI_LLM_INSTRUCTION}${profileHint}`, {
+        timeoutMs: CHAT_TIMEOUT_MS,
+        onUsage: (u) =>
+          get().recordModelUsage({
+            model: u.model,
+            kind: 'text',
+            promptTokens: u.promptTokens,
+            completionTokens: u.completionTokens,
+            imageTokens: 0,
+            totalTokens: u.totalTokens,
+            detail: '一键去 AI 味改写',
+          }),
+      });
+      const afterScore = detectAiFlavor(rewritten).riskScore;
+      const nextDraft = { ...draft, article: rewritten };
+      persistDraft(nextDraft);
+      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      get().showToast(`AI 去味完成（风险指数 ${beforeScore} → ${afterScore}，可撤销）`);
+    } catch {
+      const { result } = humanizeArticleLocally(draft.article, catProfile);
+      const afterScore = detectAiFlavor(result).riskScore;
+      const nextDraft = { ...draft, article: result };
+      persistDraft(nextDraft);
+      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      get().showToast(`API 失败，已使用本地引擎去 AI 味（${beforeScore} → ${afterScore}）`);
     } finally {
       set({ isPolishing: false });
     }
@@ -1340,7 +1666,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setLocalImageForPrompt: (idx, dataUrl, toastText) => {
     const curDraft = get().draft;
     if (!curDraft.imagePrompts[idx]) return;
-    const prompts = curDraft.imagePrompts.map((p, i) => (i === idx ? { ...p, imageUrl: dataUrl } : p));
+    const prompts = curDraft.imagePrompts.map((p, i) =>
+      i === idx ? { ...p, imageUrl: dataUrl, originalImageUrl: undefined } : p,
+    );
     const nextDraft = { ...curDraft, imagePrompts: prompts };
     persistDraft(nextDraft);
     set((s) => {
@@ -1349,6 +1677,33 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return { draft: nextDraft, imageErrors: nextErrors };
     });
     get().showToast(toastText || `已上传「${curDraft.imagePrompts[idx].label}」`);
+  },
+
+  applyImageOverlay: (idx, composedDataUrl) => {
+    const curDraft = get().draft;
+    const target = curDraft.imagePrompts[idx];
+    if (!target?.imageUrl) return;
+    const originalImageUrl = target.originalImageUrl || target.imageUrl;
+    const prompts = curDraft.imagePrompts.map((p, i) =>
+      i === idx ? { ...p, originalImageUrl, imageUrl: composedDataUrl } : p,
+    );
+    const nextDraft = { ...curDraft, imagePrompts: prompts };
+    persistDraft(nextDraft);
+    set({ draft: nextDraft });
+    get().showToast(`已为「${target.label}」叠加杂志大字成品图（可随时还原原图）`);
+  },
+
+  restoreOriginalImage: (idx) => {
+    const curDraft = get().draft;
+    const target = curDraft.imagePrompts[idx];
+    if (!target?.originalImageUrl) return;
+    const prompts = curDraft.imagePrompts.map((p, i) =>
+      i === idx ? { ...p, imageUrl: p.originalImageUrl, originalImageUrl: undefined } : p,
+    );
+    const nextDraft = { ...curDraft, imagePrompts: prompts };
+    persistDraft(nextDraft);
+    set({ draft: nextDraft });
+    get().showToast('已还原无字原图');
   },
 
   updateImagePrompt: (idx, text) => {
@@ -1516,6 +1871,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       savedTopics: s.savedTopics,
       checklist: s.checklist,
       schedule: s.schedule,
+      snippets: s.snippets,
+      catProfiles: s.catProfiles,
+      activeCatId: s.activeCatId,
     };
   },
 
@@ -1526,6 +1884,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const savedTopics = Array.isArray(snapshot.savedTopics) ? snapshot.savedTopics : [];
     const history = Array.isArray(snapshot.history) ? snapshot.history : [];
     const schedule = Array.isArray(snapshot.schedule) ? snapshot.schedule : get().schedule;
+    const snippets = Array.isArray(snapshot.snippets) && snapshot.snippets.length ? snapshot.snippets : get().snippets;
+    const catProfiles =
+      Array.isArray(snapshot.catProfiles) && snapshot.catProfiles.length ? snapshot.catProfiles : get().catProfiles;
+    const activeCatId =
+      snapshot.activeCatId !== undefined ? snapshot.activeCatId : get().activeCatId;
 
     persistDraft(snapshot.draft);
     persistHistory(history);
@@ -1536,6 +1899,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     saveStorage(STORAGE_KEYS.SAVED_TOPICS, savedTopics);
     saveStorage(STORAGE_KEYS.CHECKLIST, checklist);
     saveStorage(STORAGE_KEYS.SCHEDULE, schedule);
+    saveStorage(STORAGE_KEYS.SNIPPETS, snippets);
+    saveStorage(STORAGE_KEYS.CAT_PROFILES, catProfiles);
+    saveStorage(STORAGE_KEYS.ACTIVE_CAT, activeCatId);
 
     set({
       draft: snapshot.draft,
@@ -1550,6 +1916,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       savedTopics,
       checklist,
       schedule,
+      snippets,
+      catProfiles,
+      activeCatId,
       directEdit: false,
       imageLoading: {},
       imageErrors: {},
@@ -1665,5 +2034,59 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     saveStorage(STORAGE_KEYS.USAGE, []);
     set({ usageRecords: [], usageLastRefreshedAt: Date.now() });
     get().showToast('已清空本机模型消耗记录');
+  },
+
+  addCustomBlockedTerm: (term) => {
+    const clean = term.trim();
+    if (!clean) return;
+    const { auditRules } = get();
+    if (auditRules.extraBlocked.includes(clean)) {
+      get().showToast(`拦截词「${clean}」已存在`, true);
+      return;
+    }
+    const next: CustomAuditRules = {
+      extraBlocked: [...auditRules.extraBlocked, clean],
+      allowList: auditRules.allowList.filter((t) => t !== clean),
+    };
+    saveStorage(STORAGE_KEYS.AUDIT_RULES, next);
+    set({ auditRules: next });
+    get().showToast(`已添加自定义拦截词「${clean}」`);
+  },
+
+  removeCustomBlockedTerm: (term) => {
+    const { auditRules } = get();
+    const next: CustomAuditRules = {
+      ...auditRules,
+      extraBlocked: auditRules.extraBlocked.filter((t) => t !== term),
+    };
+    saveStorage(STORAGE_KEYS.AUDIT_RULES, next);
+    set({ auditRules: next });
+  },
+
+  addAllowListTerm: (term) => {
+    const clean = term.trim();
+    if (!clean) return;
+    const { auditRules } = get();
+    if (auditRules.allowList.includes(clean)) {
+      get().showToast(`白名单词「${clean}」已存在`, true);
+      return;
+    }
+    const next: CustomAuditRules = {
+      extraBlocked: auditRules.extraBlocked.filter((t) => t !== clean),
+      allowList: [...auditRules.allowList, clean],
+    };
+    saveStorage(STORAGE_KEYS.AUDIT_RULES, next);
+    set({ auditRules: next });
+    get().showToast(`已将「${clean}」加入放行白名单`);
+  },
+
+  removeAllowListTerm: (term) => {
+    const { auditRules } = get();
+    const next: CustomAuditRules = {
+      ...auditRules,
+      allowList: auditRules.allowList.filter((t) => t !== term),
+    };
+    saveStorage(STORAGE_KEYS.AUDIT_RULES, next);
+    set({ auditRules: next });
   },
 }));

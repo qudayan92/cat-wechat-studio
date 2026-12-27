@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Bookmark, Check, Loader2, Plus, RotateCcw, Shuffle, Square, Terminal, X } from 'lucide-react';
+import { DouyinCardEditor } from './DouyinCardEditor';
 import { TONE_META, TONES, TOPIC_TEMPLATES } from '../constants';
 import { copyText } from '../lib/clipboard';
 import { getDefaultPlatformTones, getPlatformSpec, PLATFORMS } from '../lib/platforms';
@@ -19,6 +20,8 @@ export function PromptConsole() {
   const isGenerating = useStudioStore((s) => s.isGenerating);
   const textError = useStudioStore((s) => s.textError);
   const savedTopics = useStudioStore((s) => s.savedTopics);
+  const catProfiles = useStudioStore((s) => s.catProfiles);
+  const activeCatId = useStudioStore((s) => s.activeCatId);
 
   const setPlatform = useStudioStore((s) => s.setPlatform);
   const setTone = useStudioStore((s) => s.setTone);
@@ -35,10 +38,19 @@ export function PromptConsole() {
   const switchTextModelAndRetry = useStudioStore((s) => s.switchTextModelAndRetry);
   const toggleSaveCurrentTopic = useStudioStore((s) => s.toggleSaveCurrentTopic);
   const deleteSavedTopic = useStudioStore((s) => s.deleteSavedTopic);
+  const selectCatProfile = useStudioStore((s) => s.selectCatProfile);
+  const addCatProfile = useStudioStore((s) => s.addCatProfile);
+  const deleteCatProfile = useStudioStore((s) => s.deleteCatProfile);
   const showToast = useStudioStore((s) => s.showToast);
 
   const [showSaved, setShowSaved] = useState(false);
   const [manageTones, setManageTones] = useState(false);
+  const [manageCats, setManageCats] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatBreed, setNewCatBreed] = useState('');
+  const [newCatAge, setNewCatAge] = useState('');
+  const [newCatPersonality, setNewCatPersonality] = useState('');
+  const [newCatVisual, setNewCatVisual] = useState('');
   const [newToneLabel, setNewToneLabel] = useState('');
   const [newToneBase, setNewToneBase] = useState<Tone>('science');
   const [shuffleRot, setShuffleRot] = useState(0);
@@ -66,11 +78,37 @@ export function PromptConsole() {
     setNewToneLabel('');
   };
 
+  const handleAddCatSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newCatName.trim()) return;
+    addCatProfile({
+      name: newCatName,
+      breed: newCatBreed,
+      age: newCatAge,
+      personality: newCatPersonality,
+      visualPrompt: newCatVisual,
+    });
+    setNewCatName('');
+    setNewCatBreed('');
+    setNewCatAge('');
+    setNewCatPersonality('');
+    setNewCatVisual('');
+  };
+
   const spec = getPlatformSpec(platform);
+  const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
 
   const handleCopyPrompt = async () => {
     const ok = await copyText(
-      buildMasterPrompt({ platform, topic, tone, toneLabel: activeToneOpt?.label, wordCount, angle }),
+      buildMasterPrompt({
+        platform,
+        topic,
+        tone,
+        toneLabel: activeToneOpt?.label,
+        wordCount,
+        angle,
+        catProfile: activeCat,
+      }),
     );
     if (ok) {
       setPromptCopied(true);
@@ -229,6 +267,143 @@ export function PromptConsole() {
                 <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
                 <span>恢复默认</span>
               </button>
+            </form>
+          )}
+        </div>
+
+        {/* 出镜主角猫咪档案（选定后自动注入正文人设细节与配图外观提示词） */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-zinc-400">出镜主角猫咪</span>
+              {activeCat && (
+                <span className="text-[11px] text-[#FAD0AA]">
+                  · {activeCat.breed} · {activeCat.age}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setManageCats((v) => !v)}
+              className={`studio-focus inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs border transition-colors ${
+                manageCats
+                  ? 'accent-chip-active'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.06] border-transparent'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>{manageCats ? '完成' : '管理猫咪'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="选择出镜主角猫咪">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={activeCatId === null}
+              onClick={() => selectCatProfile(null)}
+              className={`studio-focus micro-press px-3 py-1.5 rounded-xl text-xs border transition-colors ${
+                activeCatId === null
+                  ? 'glass-thumb-active font-medium text-white'
+                  : 'glass-subcard text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              不指定
+            </button>
+            {catProfiles.map((cat) => {
+              const active = cat.id === activeCatId;
+              return (
+                <div
+                  key={cat.id}
+                  className={`inline-flex items-center rounded-xl border transition-colors ${
+                    active
+                      ? 'accent-chip-active font-medium'
+                      : 'glass-subcard text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => selectCatProfile(cat.id)}
+                    className={`studio-focus micro-press py-1.5 text-xs whitespace-nowrap ${
+                      manageCats ? 'pl-3 pr-1.5' : 'px-3'
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                  {manageCats && (
+                    <button
+                      type="button"
+                      aria-label={`删除猫咪 ${cat.name}`}
+                      onClick={() => deleteCatProfile(cat.id)}
+                      className="studio-focus pr-2 pl-0.5 py-1.5 text-zinc-400 hover:text-red-300 transition-colors"
+                    >
+                      <X className="w-3 h-3" strokeWidth={1.85} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {manageCats && (
+            <form
+              onSubmit={handleAddCatSubmit}
+              className="p-3 rounded-xl bg-black/25 border border-white/[0.08] space-y-2 panel-enter"
+            >
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  aria-label="猫咪名字"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="名字（如：团子）"
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                />
+                <input
+                  type="text"
+                  aria-label="猫咪品种"
+                  value={newCatBreed}
+                  onChange={(e) => setNewCatBreed(e.target.value)}
+                  placeholder="品种（如：布偶猫）"
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                />
+                <input
+                  type="text"
+                  aria-label="猫咪年龄"
+                  value={newCatAge}
+                  onChange={(e) => setNewCatAge(e.target.value)}
+                  placeholder="年龄（如：2岁）"
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  aria-label="猫咪性格特点"
+                  value={newCatPersonality}
+                  onChange={(e) => setNewCatPersonality(e.target.value)}
+                  placeholder="性格与习惯（如：胆小粘人、挑食不爱喝水）"
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    aria-label="外观视觉特征"
+                    value={newCatVisual}
+                    onChange={(e) => setNewCatVisual(e.target.value)}
+                    placeholder="配图外观（如：blue-eyed seal bicolor ragdoll cat）"
+                    className="studio-focus glass-input flex-1 px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                  />
+                  <button
+                    type="submit"
+                    className="studio-focus micro-press glass-cta-primary px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
             </form>
           )}
         </div>
@@ -439,6 +614,9 @@ export function PromptConsole() {
           </button>
         </div>
       </div>
+
+      {/* 抖音兴趣卡专属：6 大官方互动玩法 + 必选「卡面 / 落地页」双结构编辑器 */}
+      {platform === 'douyin_card' && <DouyinCardEditor />}
 
       {/* API 失败与一键切模型横幅 */}
       {textError && (

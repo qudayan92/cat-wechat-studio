@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildMomentsCopy, buildPinnedComment, buildXiaohongshuCopy } from './distribution';
+import {
+  buildDouyinScript,
+  buildMomentsCopy,
+  buildPinnedComment,
+  buildWeitoutiaoCopy,
+  buildXiaohongshuCopy,
+} from './distribution';
 import type { Draft } from '../types';
 
 const sampleDraft: Draft = {
@@ -32,5 +38,18 @@ describe('multi-platform distribution helpers', () => {
   it('builds tone-aware pinned comment prompt', () => {
     expect(buildPinnedComment(sampleDraft)).toContain('猫咪不爱喝水怎么办');
     expect(buildPinnedComment({ ...sampleDraft, tone: 'roast' })).toContain('逆子');
+  });
+
+  it('builds 45s Douyin script with hook, points, and CTA', () => {
+    const out = buildDouyinScript(sampleDraft);
+    expect(out).toContain('【0-3秒 黄金钩子】');
+    expect(out).toContain('第1点：');
+    expect(out).toContain('#科学养猫');
+  });
+
+  it('builds Weitoutiao short update with title bracket and bullets', () => {
+    const out = buildWeitoutiaoCopy(sampleDraft);
+    expect(out).toContain('【猫咪不爱喝水？3招骗水实操】');
+    expect(out).toContain('· 为什么猫不爱喝水');
   });
 });

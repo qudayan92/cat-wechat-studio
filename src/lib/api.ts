@@ -1,5 +1,6 @@
 import { DEFAULT_ENDPOINT, DEFAULT_IMAGE_MODEL, DEFAULT_TEXT_MODEL } from '../constants';
-import type { ApiConfig, DraftContent, ImagePrompt, ModelCatalog } from '../types';
+import type { ApiConfig, CatProfile, DouyinCardSpec, DouyinPlayType, DraftContent, ImagePrompt, ModelCatalog } from '../types';
+import { createDefaultDouyinCard, getDouyinPlayTypeMeta } from './douyinCard';
 
 export class ApiError extends Error {
   status?: number;
@@ -335,4 +336,166 @@ export async function chatRegenerateTitles(
     : [];
   if (!titles.length) throw new ApiError('模型未返回有效标题', { url });
   return titles.slice(0, 3);
+}
+
+export interface AiHotspotItem {
+  topic: string;
+  tone: 'science' | 'story' | 'roast';
+  tag: string;
+  reason: string;
+}
+
+/** 调用 LLM 按目标平台与当前月份实时提炼 5 个高潜力猫宠热点选题 */
+export async function chatCurateHotspots(
+  api: ApiConfig,
+  platformName: string,
+  month: number,
+  seedHint: string,
+  opts: { signal?: AbortSignal; timeoutMs: number; onUsage?: (u: ReportedUsage) => void },
+): Promise<AiHotspotItem[]> {
+  const url = joinApiEndpoint(api.endpoint, 'chat/completions');
+  const model = api.model.trim() || DEFAULT_TEXT_MODEL;
+  const data = await requestJson<{
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: OpenAiUsagePayload;
+  }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是资深猫宠新媒体选题总监。请严格返回 JSON 对象 {"items":[{"topic":"选题标题","tone":"science|story|roast","tag":"2-4字标签","reason":"一句推荐理由"}]}，返回 5 条适合指定平台的高潜力猫宠选题，禁止广告法极限词。',
+        },
+        {
+          role: 'user',
+          content: `当前月份：${month}月\n目标平台：${platformName}\n补充方向：${seedHint || '当季养猫刚需痛点、情绪共鸣与爆款吐槽平衡搭配'}`,
+        },
+      ],
+      temperature: 0.85,
+    }),
+  });
+  emitOpenAiUsage(data?.usage, model, opts.onUsage);
+  const raw = data?.choices?.[0]?.message?.content || '';
+  const parsed = extractJson(raw) as { items?: unknown };
+  if (!Array.isArray(parsed?.items)) throw new ApiError('模型未返回有效的热点列表', { url });
+  const items: AiHotspotItem[] = parsed.items
+    .map((entry) => {
+      const r = (entry || {}) as Record<string, unknown>;
+      const toneVal = String(r.tone || 'science');
+      const tone: 'science' | 'story' | 'roast' =
+        toneVal === 'story' || toneVal === 'roast' ? toneVal : 'science';
+      return {
+        topic: String(r.topic || '').trim(),
+        tone,
+        tag: String(r.tag || 'AI 热点').trim().slice(0, 6),
+        reason: String(r.reason || '结合平台调性与当季痛点提炼').trim(),
+      };
+    })
+    .filter((i) => i.topic.length >= 4);
+  if (!items.length) throw new ApiError('模型未返回有效热点选题', { url });
+  return items.slice(0, 6);
+}
+
+/** 调用 LLM 按当前选题、玩法与主角猫咪定制生成抖音兴趣卡「卡面 + 落地页」双结构 JSON */
+export async function chatGenerateDouyinCard(
+  api: ApiConfig,
+  params: { topic: string; playType: DouyinPlayType; catProfile?: CatProfile | null },
+  opts: { signal?: AbortSignal; timeoutMs: number; onUsage?: (u: ReportedUsage) => void },
+): Promise<DouyinCardSpec> {
+  const url = joinApiEndpoint(api.endpoint, 'chat/completions');
+  const model = api.model.trim() || DEFAULT_TEXT_MODEL;
+  const meta = getDouyinPlayTypeMeta(params.playType);
+  const catDesc = params.catProfile
+    ? `\n出镜主角猫咪：${params.catProfile.name}（${params.catProfile.breed}，${params.catProfile.age}，${params.catProfile.personality}）`
+    : '';
+
+  const data = await requestJson<{
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: OpenAiUsagePayload;
+  }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是抖音开放平台「兴趣卡」猫宠垂类互动内容总监。请严格返回合法 JSON 对象：{"cardFace":{"hookTitle":"≤20字卡面主标题","subtitle":"≤32字引导点击副标","ctaLabel":"底部提示","options":[{"label":"选项文案","tag":"2-4字标签","resultTitle":"落地页结果标题","resultBody":"60字内深度解析","tips":["实操建议1","实操建议2","实操建议3"]}]},"landingPage":{"heading":"与卡面不重复的落地页标题","intro":"45字内深度承接说明","disclaimer":"免责声明","followCta":"关注复访引导语"}}。要求：options 必须返回 3 个，卡面仅靠点击交互，禁止广告法极限词。',
+        },
+        {
+          role: 'user',
+          content: `玩法类型：${meta.officialType}（${meta.label}，${meta.cardActionHint} → ${meta.landingHint}）\n核心选题：${params.topic || '科学养猫避坑'}${catDesc}`,
+        },
+      ],
+      temperature: 0.8,
+    }),
+  });
+
+  emitOpenAiUsage(data?.usage, model, opts.onUsage);
+  const raw = data?.choices?.[0]?.message?.content || '';
+  const parsed = extractJson(raw) as {
+    cardFace?: Record<string, unknown>;
+    landingPage?: Record<string, unknown>;
+  };
+
+  const fallback = createDefaultDouyinCard(params.playType, params.topic, params.catProfile);
+  const rawOpts = Array.isArray(parsed?.cardFace?.options) ? parsed.cardFace.options : [];
+  const options = rawOpts
+    .slice(0, 4)
+    .map((entry, idx) => {
+      const r = (entry || {}) as Record<string, unknown>;
+      const fb = fallback.cardFace.options[idx] || fallback.cardFace.options[0];
+      const tips = Array.isArray(r.tips)
+        ? r.tips.map((t) => String(t ?? '').trim()).filter(Boolean).slice(0, 4)
+        : fb.tips;
+      return {
+        id: `ai_opt_${idx + 1}`,
+        label: String(r.label || fb.label).trim(),
+        tag: String(r.tag || fb.tag || '').trim().slice(0, 6) || undefined,
+        votes: fb.votes,
+        weightKg: fb.weightKg,
+        isCorrect: fb.isCorrect,
+        resultTitle: String(r.resultTitle || fb.resultTitle).trim(),
+        resultBody: String(r.resultBody || fb.resultBody).trim(),
+        tips: tips.length ? tips : fb.tips,
+      };
+    })
+    .filter((o) => o.label.length > 0);
+
+  if (options.length < 2) {
+    throw new ApiError('模型未返回有效的兴趣卡互动选项', { url });
+  }
+
+  const hookTitle = String(parsed?.cardFace?.hookTitle || fallback.cardFace.hookTitle).trim();
+  let heading = String(parsed?.landingPage?.heading || fallback.landingPage.heading).trim();
+  if (!heading || heading === hookTitle) {
+    heading = `${hookTitle} · 深度解析与实操`;
+  }
+
+  return {
+    playType: params.playType,
+    cardFace: {
+      hookTitle,
+      subtitle: String(parsed?.cardFace?.subtitle || fallback.cardFace.subtitle).trim(),
+      ctaLabel: String(parsed?.cardFace?.ctaLabel || fallback.cardFace.ctaLabel).trim(),
+      options,
+    },
+    landingPage: {
+      heading,
+      intro: String(parsed?.landingPage?.intro || fallback.landingPage.intro).trim(),
+      disclaimer: String(parsed?.landingPage?.disclaimer || fallback.landingPage.disclaimer).trim(),
+      followCta: String(parsed?.landingPage?.followCta || fallback.landingPage.followCta).trim(),
+      extraQuestions: fallback.landingPage.extraQuestions,
+    },
+  };
 }

@@ -21,6 +21,17 @@ describe('auditArticle', () => {
     expect(res.longParagraphs).toBe(1);
     expect(res.titleTooLong).toBe(true);
   });
+
+  it('respects custom extraBlocked terms and allowList overrides', () => {
+    const res = auditArticle(
+      '国家级科普测试',
+      '这款猫粮号称特效药，千万别轻信。',
+      32,
+      { extraBlocked: ['特效药'], allowList: ['国家级'] },
+    );
+    expect(res.sensitiveHits).toContain('特效药');
+    expect(res.sensitiveHits).not.toContain('国家级');
+  });
 });
 
 describe('exporter', () => {

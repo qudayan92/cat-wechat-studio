@@ -460,6 +460,7 @@ export function createApiServer(options = {}) {
           savedTopics: Array.isArray(body.savedTopics) ? body.savedTopics : [],
           checklist: Array.isArray(body.checklist) ? body.checklist : [],
           schedule: Array.isArray(body.schedule) ? body.schedule : [],
+          snippets: Array.isArray(body.snippets) ? body.snippets : [],
         };
         if (memoryWorkspace) {
           memorySnapshot = sanitized;

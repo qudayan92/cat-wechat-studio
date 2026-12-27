@@ -1,4 +1,4 @@
-import type { AccountProfile, ChecklistItem, Draft, SavedTopic, ScheduleItem } from '../types';
+import type { AccountProfile, CatProfile, ChecklistItem, Draft, SavedTopic, ScheduleItem, SnippetItem } from '../types';
 
 export interface WorkspaceSnapshot {
   version: number;
@@ -10,6 +10,9 @@ export interface WorkspaceSnapshot {
   savedTopics: SavedTopic[];
   checklist: ChecklistItem[];
   schedule?: ScheduleItem[];
+  snippets?: SnippetItem[];
+  catProfiles?: CatProfile[];
+  activeCatId?: string | null;
 }
 
 export function isValidWorkspaceSnapshot(input: unknown): input is WorkspaceSnapshot {

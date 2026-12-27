@@ -16,13 +16,28 @@ const SENSITIVE_TERMS = [
   '史上最强',
 ];
 
+export interface CustomAuditRules {
+  /** 用户追加拦截的自定义敏感词 */
+  extraBlocked: string[];
+  /** 用户放行的白名单词（即使在内置敏感词中也不报错） */
+  allowList: string[];
+}
+
 const MAX_PARAGRAPH_CHARS = 160;
 const MAX_TITLE_CHARS = 32;
 
-/** 平台合规与阅读体检 */
-export function auditArticle(title: string, article: string, maxTitleChars = MAX_TITLE_CHARS): ArticleAuditResult {
+/** 平台合规与阅读体检（支持自定义敏感词与白名单） */
+export function auditArticle(
+  title: string,
+  article: string,
+  maxTitleChars = MAX_TITLE_CHARS,
+  customRules?: CustomAuditRules,
+): ArticleAuditResult {
   const combined = `${title}\n${article}`;
-  const sensitiveHits = SENSITIVE_TERMS.filter((term) => combined.includes(term));
+  const allowSet = new Set((customRules?.allowList || []).map((t) => t.trim()).filter(Boolean));
+  const extra = (customRules?.extraBlocked || []).map((t) => t.trim()).filter(Boolean);
+  const terms = [...new Set([...SENSITIVE_TERMS, ...extra])].filter((term) => !allowSet.has(term));
+  const sensitiveHits = terms.filter((term) => combined.includes(term));
 
   const paragraphs = (article || '')
     .replace(/\r\n/g, '\n')

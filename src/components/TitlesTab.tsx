@@ -1,27 +1,43 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
+  BookMarked,
   Check,
   Code2,
   Copy,
   Loader2,
+  Plus,
+  PlusCircle,
   RefreshCw,
   Scissors,
+  ShieldCheck,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { auditArticle } from '../lib/audit';
 import { copyText } from '../lib/clipboard';
+import { detectAiFlavor } from '../lib/deai';
 import { getPlatformSpec, PLATFORMS } from '../lib/platforms';
 import { POLISH_META, type PolishMode } from '../lib/polish';
 import { markdownToPlain } from '../lib/text';
 import { useStudioStore } from '../store/useStudioStore';
+import type { SnippetCategory } from '../types';
 
 const POLISH_MODES: PolishMode[] = ['casual', 'pro', 'warm'];
+
+const SNIPPET_CAT_LABEL: Record<SnippetCategory, string> = {
+  disclaimer: '免责声明',
+  cta: '互动结尾',
+  quote: '干货口诀',
+  profile: '猫咪档案',
+};
 
 export function TitlesTab() {
   const platform = useStudioStore((s) => s.platform);
   const draft = useStudioStore((s) => s.draft);
+  const auditRules = useStudioStore((s) => s.auditRules);
+  const snippets = useStudioStore((s) => s.snippets);
   const isPolishing = useStudioStore((s) => s.isPolishing);
   const isAdapting = useStudioStore((s) => s.isAdapting);
   const isRefreshingTitles = useStudioStore((s) => s.isRefreshingTitles);
@@ -33,21 +49,31 @@ export function TitlesTab() {
   const updateArticle = useStudioStore((s) => s.updateArticle);
   const regenerateTitles = useStudioStore((s) => s.regenerateTitles);
   const polishArticle = useStudioStore((s) => s.polishArticle);
+  const deaiArticle = useStudioStore((s) => s.deaiArticle);
   const adaptCurrentDraftToPlatform = useStudioStore((s) => s.adaptCurrentDraftToPlatform);
   const autoSplitParagraphs = useStudioStore((s) => s.autoSplitParagraphs);
   const autoDesensitize = useStudioStore((s) => s.autoDesensitize);
   const undoLastOptimization = useStudioStore((s) => s.undoLastOptimization);
+  const addSnippet = useStudioStore((s) => s.addSnippet);
+  const deleteSnippet = useStudioStore((s) => s.deleteSnippet);
+  const insertSnippetToArticle = useStudioStore((s) => s.insertSnippetToArticle);
   const showToast = useStudioStore((s) => s.showToast);
 
   const [showMarkdown, setShowMarkdown] = useState(false);
+  const [showSnippets, setShowSnippets] = useState(false);
+  const [showAddSnippet, setShowAddSnippet] = useState(false);
+  const [newSnippetTitle, setNewSnippetTitle] = useState('');
+  const [newSnippetCat, setNewSnippetCat] = useState<SnippetCategory>('quote');
+  const [newSnippetContent, setNewSnippetContent] = useState('');
   const [copiedField, setCopiedField] = useState<'title' | 'summary' | null>(null);
 
   const spec = getPlatformSpec(platform);
   const activeTitle = draft.titles[draft.selectedTitleIdx] || '';
   const audit = useMemo(
-    () => auditArticle(activeTitle, draft.article, spec.titleMaxLen),
-    [activeTitle, draft.article, spec.titleMaxLen],
+    () => auditArticle(activeTitle, draft.article, spec.titleMaxLen, auditRules),
+    [activeTitle, auditRules, draft.article, spec.titleMaxLen],
   );
+  const aiReport = useMemo(() => detectAiFlavor(draft.article), [draft.article]);
   const hasIssues = audit.sensitiveHits.length > 0 || audit.longParagraphs > 0 || audit.titleTooLong;
 
   const handleCopyField = async (field: 'title' | 'summary', text: string) => {
@@ -64,6 +90,15 @@ export function TitlesTab() {
     const plain = `${title}\n\n摘要：${draft.summary}\n\n${markdownToPlain(draft.article)}`;
     const ok = await copyText(plain);
     showToast(ok ? '已复制纯文本' : '复制失败', !ok);
+  };
+
+  const handleAddSnippetSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newSnippetTitle.trim() || !newSnippetContent.trim()) return;
+    addSnippet(newSnippetTitle, newSnippetCat, newSnippetContent);
+    setNewSnippetTitle('');
+    setNewSnippetContent('');
+    setShowAddSnippet(false);
   };
 
   return (
@@ -210,6 +245,57 @@ export function TitlesTab() {
         </div>
       )}
 
+      {/* AI 味体检与一键去 AI 味（适配朱雀等 AI 检测器） */}
+      <div className="p-3.5 rounded-xl glass-subcard space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.75} />
+            <span className="text-xs font-medium text-zinc-200">AI 味体检</span>
+            <span
+              className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-medium tabular-nums border ${
+                aiReport.riskScore >= 62
+                  ? 'bg-red-500/15 border-red-400/30 text-red-200'
+                  : aiReport.riskScore >= 36
+                    ? 'bg-amber-500/15 border-amber-400/30 text-amber-100'
+                    : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+              }`}
+            >
+              {aiReport.riskScore} 分 · {aiReport.level}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={isPolishing}
+            onClick={() => void deaiArticle()}
+            className="studio-focus micro-press glass-cta-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium disabled:opacity-50 whitespace-nowrap"
+          >
+            {isPolishing && <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.8} />}
+            <span>一键去 AI 味</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400 font-mono tabular-nums">
+          <span>AI 套话 {aiReport.clicheHits.length} 处</span>
+          <span>模板列表 {aiReport.roboticBullets} 处</span>
+          <span>句长落差 {aiReport.sentenceStdDev}</span>
+        </div>
+
+        {aiReport.clicheHits.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-zinc-500">命中高频词：</span>
+            {aiReport.clicheHits.slice(0, 6).map((term) => (
+              <span
+                key={term}
+                className="px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-400/20 text-amber-100"
+              >
+                {term}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* 正文润色 */}
       <div className="p-3.5 rounded-xl glass-subcard space-y-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -279,6 +365,123 @@ export function TitlesTab() {
             </button>
           ))}
         </div>
+      </div>
+
+      {/* 常用猫宠素材与金句库（可折叠，一键插入文末） */}
+      <div className="p-3.5 rounded-xl glass-subcard space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowSnippets((v) => !v)}
+            className="studio-focus inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300 hover:text-white transition-colors"
+          >
+            <BookMarked className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.75} />
+            <span>常用素材与金句库（{snippets.length}）</span>
+          </button>
+          <div className="flex items-center gap-1.5">
+            {showSnippets && (
+              <button
+                type="button"
+                onClick={() => setShowAddSnippet((v) => !v)}
+                className="studio-focus inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] text-[#FAD0AA] hover:bg-white/[0.06]"
+              >
+                <Plus className="w-3 h-3" strokeWidth={1.8} />
+                <span>新增素材</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSnippets((v) => !v)}
+              className="studio-focus px-2 py-0.5 rounded-lg text-[11px] text-zinc-400 hover:text-white"
+            >
+              {showSnippets ? '收起' : '展开'}
+            </button>
+          </div>
+        </div>
+
+        {showSnippets && (
+          <div className="space-y-2 pt-1 panel-enter">
+            {showAddSnippet && (
+              <form onSubmit={handleAddSnippetSubmit} className="p-2.5 rounded-xl bg-black/25 border border-white/[0.08] space-y-2">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    aria-label="素材名称"
+                    value={newSnippetTitle}
+                    onChange={(e) => setNewSnippetTitle(e.target.value)}
+                    placeholder="素材名称（如：自家三花档案）"
+                    className="studio-focus glass-input flex-1 px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                  />
+                  <select
+                    aria-label="素材分类"
+                    value={newSnippetCat}
+                    onChange={(e) => setNewSnippetCat(e.target.value as SnippetCategory)}
+                    className="studio-focus glass-input px-2 py-1.5 rounded-lg text-xs text-zinc-200"
+                  >
+                    {(Object.keys(SNIPPET_CAT_LABEL) as SnippetCategory[]).map((cat) => (
+                      <option key={cat} value={cat} className="bg-[#16171E]">
+                        {SNIPPET_CAT_LABEL[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <textarea
+                  aria-label="素材正文内容"
+                  rows={2}
+                  value={newSnippetContent}
+                  onChange={(e) => setNewSnippetContent(e.target.value)}
+                  placeholder="输入可复用的 Markdown 段落、免责声明或猫咪介绍…"
+                  className="studio-focus glass-input w-full px-2.5 py-1.5 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-500 resize-none"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="studio-focus micro-press glass-cta-primary px-3 py-1 rounded-lg text-xs font-medium"
+                  >
+                    保存素材
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-1.5">
+              {snippets.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-2.5 rounded-xl bg-black/20 border border-white/[0.06] flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-zinc-100 truncate">{item.title}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white/[0.07] text-[10px] text-zinc-400 shrink-0">
+                        {SNIPPET_CAT_LABEL[item.category]}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 line-clamp-2 leading-relaxed">{item.content}</p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => insertSnippetToArticle(item.id)}
+                      className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-[#FAD0AA] hover:text-white whitespace-nowrap"
+                    >
+                      <PlusCircle className="w-3 h-3" strokeWidth={1.75} />
+                      <span>插入文末</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除素材 ${item.title}`}
+                      onClick={() => deleteSnippet(item.id)}
+                      className="studio-focus p-1 rounded-lg text-zinc-500 hover:text-red-300"
+                    >
+                      <Trash2 className="w-3 h-3" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="pt-1">

@@ -21,6 +21,7 @@ import {
   Trash2,
   Upload,
   Wifi,
+  X,
 } from 'lucide-react';
 import {
   API_PRESETS,
@@ -44,10 +45,8 @@ import {
   loadWorkspaceFromServer,
   saveWorkspaceToServer,
 } from '../lib/workspaceApi';
-import { useStudioStore } from '../store/useStudioStore';
+import { useStudioStore, type SettingsSection } from '../store/useStudioStore';
 import type { ApiConfig, ThemeKey } from '../types';
-
-type SettingsSection = 'api' | 'usage' | 'wechat' | 'prefs' | 'data';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: typeof Cpu }> = [
   { id: 'api', label: 'API 与模型', icon: Cpu },
@@ -58,7 +57,9 @@ const SECTIONS: Array<{ id: SettingsSection; label: string; icon: typeof Cpu }> 
 ];
 
 export function SettingsTab() {
-  const [section, setSection] = useState<SettingsSection>('api');
+  const section = useStudioStore((s) => s.settingsSection);
+  const openSettingsSection = useStudioStore((s) => s.openSettingsSection);
+  const setSection = openSettingsSection;
 
   return (
     <div className="p-5 space-y-5">
@@ -894,11 +895,19 @@ function PrefsSettingsSection() {
   const tone = useStudioStore((s) => s.tone);
   const wordCount = useStudioStore((s) => s.wordCount);
   const theme = useStudioStore((s) => s.theme);
+  const auditRules = useStudioStore((s) => s.auditRules);
 
   const setTone = useStudioStore((s) => s.setTone);
   const setWordCount = useStudioStore((s) => s.setWordCount);
   const setTheme = useStudioStore((s) => s.setTheme);
+  const addCustomBlockedTerm = useStudioStore((s) => s.addCustomBlockedTerm);
+  const removeCustomBlockedTerm = useStudioStore((s) => s.removeCustomBlockedTerm);
+  const addAllowListTerm = useStudioStore((s) => s.addAllowListTerm);
+  const removeAllowListTerm = useStudioStore((s) => s.removeAllowListTerm);
   const showToast = useStudioStore((s) => s.showToast);
+
+  const [blockedInput, setBlockedInput] = useState('');
+  const [allowInput, setAllowInput] = useState('');
 
   const handleResetLayout = () => {
     window.dispatchEvent(new CustomEvent('studio:reset-layout'));
@@ -984,6 +993,118 @@ function PrefsSettingsSection() {
         </button>
       </div>
 
+      {/* 合规词库自定义（拦截黑名单 & 放行白名单） */}
+      <div className="pt-4 hairline-t space-y-3">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+          <ShieldCheck className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.75} />
+          <span>合规词库自定义</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* 追加拦截词 */}
+          <div className="p-3 rounded-2xl glass-subcard space-y-2">
+            <span className="block text-[11px] font-medium text-zinc-300">追加敏感拦截词</span>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!blockedInput.trim()) return;
+                addCustomBlockedTerm(blockedInput);
+                setBlockedInput('');
+              }}
+              className="flex gap-1.5"
+            >
+              <input
+                type="text"
+                aria-label="追加敏感拦截词"
+                value={blockedInput}
+                onChange={(e) => setBlockedInput(e.target.value)}
+                placeholder="如：特效药 / 秒杀"
+                className="studio-focus glass-input flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+              />
+              <button
+                type="submit"
+                className="studio-focus glass-btn px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 shrink-0"
+              >
+                添加
+              </button>
+            </form>
+            <div className="flex flex-wrap gap-1.5">
+              {auditRules.extraBlocked.length === 0 ? (
+                <span className="text-[11px] text-zinc-500">暂无自定义拦截词</span>
+              ) : (
+                auditRules.extraBlocked.map((term) => (
+                  <span
+                    key={term}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/25 text-[11px] text-amber-100"
+                  >
+                    <span>{term}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除拦截词 ${term}`}
+                      onClick={() => removeCustomBlockedTerm(term)}
+                      className="text-amber-200/70 hover:text-white"
+                    >
+                      <X className="w-3 h-3" strokeWidth={1.8} />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 放行白名单 */}
+          <div className="p-3 rounded-2xl glass-subcard space-y-2">
+            <span className="block text-[11px] font-medium text-zinc-300">合规放行白名单</span>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!allowInput.trim()) return;
+                addAllowListTerm(allowInput);
+                setAllowInput('');
+              }}
+              className="flex gap-1.5"
+            >
+              <input
+                type="text"
+                aria-label="合规放行白名单"
+                value={allowInput}
+                onChange={(e) => setAllowInput(e.target.value)}
+                placeholder="如：国家级（忽略提醒）"
+                className="studio-focus glass-input flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+              />
+              <button
+                type="submit"
+                className="studio-focus glass-btn px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 shrink-0"
+              >
+                添加
+              </button>
+            </form>
+            <div className="flex flex-wrap gap-1.5">
+              {auditRules.allowList.length === 0 ? (
+                <span className="text-[11px] text-zinc-500">暂无放行白名单</span>
+              ) : (
+                auditRules.allowList.map((term) => (
+                  <span
+                    key={term}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-[11px] text-emerald-200"
+                  >
+                    <span>{term}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除白名单 ${term}`}
+                      onClick={() => removeAllowListTerm(term)}
+                      className="text-emerald-200/70 hover:text-white"
+                    >
+                      <X className="w-3 h-3" strokeWidth={1.8} />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* 快捷键速查 */}
       <div className="pt-4 hairline-t space-y-2.5">
         <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
@@ -1013,6 +1134,8 @@ function PrefsSettingsSection() {
 /* ==================== 4. 数据与备份管理 ==================== */
 function DataSettingsSection() {
   const historyCount = useStudioStore((s) => s.history.length);
+  const scheduleCount = useStudioStore((s) => s.schedule.length);
+  const snippetsCount = useStudioStore((s) => s.snippets.length);
   const savedTopicsCount = useStudioStore((s) => s.savedTopics.length);
   const profilesCount = useStudioStore((s) => s.profiles.length);
 
@@ -1081,10 +1204,18 @@ function DataSettingsSection() {
   return (
     <div className="space-y-5">
       {/* 当前数据概览 */}
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
         <div className="p-3 rounded-xl glass-subcard">
           <span className="block text-[11px] text-zinc-400">历史稿件</span>
           <span className="block text-base font-mono font-semibold text-white mt-1 tabular-nums">{historyCount} 篇</span>
+        </div>
+        <div className="p-3 rounded-xl glass-subcard">
+          <span className="block text-[11px] text-zinc-400">内容排期</span>
+          <span className="block text-base font-mono font-semibold text-white mt-1 tabular-nums">{scheduleCount} 条</span>
+        </div>
+        <div className="p-3 rounded-xl glass-subcard">
+          <span className="block text-[11px] text-zinc-400">常用素材</span>
+          <span className="block text-base font-mono font-semibold text-white mt-1 tabular-nums">{snippetsCount} 条</span>
         </div>
         <div className="p-3 rounded-xl glass-subcard">
           <span className="block text-[11px] text-zinc-400">账号人设</span>

@@ -1,7 +1,7 @@
 import { DEFAULT_FOOTER_CTA } from '../constants';
 import type { Draft, WechatTheme } from '../types';
 import { buildCopyHtml, escapeHtml } from './markdown';
-import { formatDate } from './text';
+import { formatDate, markdownToPlain } from './text';
 
 function sanitizeFilename(name: string): string {
   return (name || 'cat-wechat-draft')
@@ -119,5 +119,21 @@ export function exportDraftHtml(args: {
   const title = args.draft.titles[args.draft.selectedTitleIdx] || args.draft.titles[0] || 'cat-wechat';
   const filename = `${sanitizeFilename(title)}.html`;
   triggerFileDownload(buildStandaloneHtmlExport(args), filename, 'text/html;charset=utf-8');
+  return filename;
+}
+
+export function buildPlainTextExport(draft: Draft, account: string): string {
+  const title = (draft.titles[draft.selectedTitleIdx] || draft.titles[0] || '未命名推文').trim();
+  const body = markdownToPlain(draft.article);
+  return [title, '', draft.summary ? `导读：${draft.summary.trim()}` : '', '', body, '', `—— ${account}`]
+    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+    .join('\n')
+    .trim();
+}
+
+export function exportDraftText(draft: Draft, account: string): string {
+  const title = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || 'cat-wechat';
+  const filename = `${sanitizeFilename(title)}.txt`;
+  triggerFileDownload(buildPlainTextExport(draft, account), filename, 'text/plain;charset=utf-8');
   return filename;
 }

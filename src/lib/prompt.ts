@@ -21,6 +21,7 @@ ${slotJson}
 - ${spec.promptGuidance}
 - 标题控制在 ${spec.titleMaxLen} 字以内，前 13 个字必须出现核心痛点或情绪词，禁止使用“最”“第一”“国家级”等广告法极限词。
 - 手机阅读友好：每段不超过 4 行，重点句加粗。
+- 去 AI 味表达：禁止高频过渡词（其实、不仅如此、综上所述、值得注意的是、换句话说、总而言之、双向奔赴），长短句混排，多用第一人称具体养猫细节，避免通篇对称模板列表。
 - 涉及用药、剂量与诊断时提醒读者咨询执业兽医，不编造具体数据来源。`;
 }
 
@@ -34,6 +35,10 @@ export function buildMasterPrompt(params: GenerateParams): string {
   const slotDesc = spec.imageSlots.map((s) => `${s.label}（${s.aspectRatio}）`).join('、');
 
   const toneDesc = params.toneLabel ? `${params.toneLabel}（${meta.name}）` : meta.name;
+  const cat = params.catProfile;
+  const catLine = cat
+    ? `\n【出镜主角猫咪】：${cat.name}（${cat.breed}，${cat.age}，性格：${cat.personality}；请自然融入真实第一人称养猫细节，配图提示词请保持主角外观：${cat.visualPrompt}）`
+    : '';
 
   return `你是一位资深猫宠垂类全平台内容主编。请围绕以下参数，为我创作一篇可直接发布在【${spec.name}】的内容全案：
 
@@ -41,11 +46,28 @@ export function buildMasterPrompt(params: GenerateParams): string {
 【核心选题】：${topic}
 【目标调性】：${toneDesc}
 【切入角度】：${angle}
-【目标字数】：${params.wordCount}字左右
+【目标字数】：${params.wordCount}字左右${catLine}
 
 请严格按以下结构输出：
 1. **3个备选标题**（适配${spec.name}，单条不超过${spec.titleMaxLen}字）
 2. **核心导读/摘要**（40-60字）
 3. **正文内容**（${spec.promptGuidance}）
 4. **3组AI配图提示词**（英文Prompt，严格对应比例：${slotDesc}）`;
+}
+
+const GENERIC_CAT_SUBJECT_RE =
+  /\b(?:a|an)\s+(?:(?:healthy|curious|dramatic|grumpy|small|charismatic|cute|fluffy|playful)\s+)?(?:(?:British Shorthair|orange tabby|ginger|tuxedo|orange|tabby|domestic)\s+)*cat\b/gi;
+
+/** 将配图提示词中的泛指猫咪描述精准替换为主角猫咪外观特征，避免出现“橘猫+布偶猫”冲突 */
+export function applyCatVisualToPrompt(basePrompt: string, visualPrompt?: string): string {
+  const cleanVisual = (visualPrompt || '').trim();
+  if (!cleanVisual) return basePrompt;
+  if (basePrompt.toLowerCase().includes(cleanVisual.toLowerCase().slice(0, 14))) {
+    return basePrompt;
+  }
+  const replaced = basePrompt.replace(GENERIC_CAT_SUBJECT_RE, cleanVisual);
+  if (replaced !== basePrompt) {
+    return replaced;
+  }
+  return `${basePrompt}, featuring ${cleanVisual}`;
 }

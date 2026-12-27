@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
+  BarChart3,
   CalendarDays,
   CalendarPlus,
   CheckCircle2,
@@ -9,13 +10,19 @@ import {
   Circle,
   FileCheck2,
   Flame,
+  Loader2,
   Plus,
+  RefreshCw,
   Scissors,
   Trash2,
+  TrendingUp,
 } from 'lucide-react';
-import { TONE_META, TONES } from '../constants';
+import { CHAT_TIMEOUT_MS, TONE_META, TONES } from '../constants';
+import { computeReviewAnalytics } from '../lib/analytics';
+import { chatCurateHotspots, isApiReady } from '../lib/api';
 import {
   addDaysIso,
+  curateLocalHotspotsForPlatform,
   decomposeViralCopyLocally,
   formatDateIso,
   getMonthGridDates,
@@ -28,7 +35,7 @@ import { getPlatformSpec, PLATFORMS, type PlatformId } from '../lib/platforms';
 import { useStudioStore } from '../store/useStudioStore';
 import type { ScheduleItem, ScheduleStatus, Tone } from '../types';
 
-type PlannerMode = 'radar' | 'calendar';
+type PlannerMode = 'radar' | 'calendar' | 'review';
 type CalendarView = 'week' | 'month';
 
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -59,6 +66,7 @@ const STATUS_META: Record<
 
 export function PlannerTab() {
   const platform = useStudioStore((s) => s.platform);
+  const api = useStudioStore((s) => s.api);
   const schedule = useStudioStore((s) => s.schedule);
   const setPlatform = useStudioStore((s) => s.setPlatform);
   const setTone = useStudioStore((s) => s.setTone);
@@ -66,9 +74,11 @@ export function PlannerTab() {
   const setActiveSubTab = useStudioStore((s) => s.setActiveSubTab);
   const addScheduleItem = useStudioStore((s) => s.addScheduleItem);
   const updateScheduleStatus = useStudioStore((s) => s.updateScheduleStatus);
+  const updateScheduleMetrics = useStudioStore((s) => s.updateScheduleMetrics);
   const deleteScheduleItem = useStudioStore((s) => s.deleteScheduleItem);
   const fillWeekSchedule = useStudioStore((s) => s.fillWeekSchedule);
   const startWritingFromSchedule = useStudioStore((s) => s.startWritingFromSchedule);
+  const recordModelUsage = useStudioStore((s) => s.recordModelUsage);
   const showToast = useStudioStore((s) => s.showToast);
 
   const todayIso = useMemo(() => formatDateIso(new Date()), []);
@@ -77,9 +87,13 @@ export function PlannerTab() {
   const [anchorIso, setAnchorIso] = useState(todayIso);
   const [selectedDayIso, setSelectedDayIso] = useState(todayIso);
 
-  // 爆款拆解状态
+  // 爆款拆解与热点提炼状态
   const [viralInput, setViralInput] = useState('');
   const [decomposed, setDecomposed] = useState<HotspotSuggestion[]>([]);
+  const [curatedHotspots, setCuratedHotspots] = useState<HotspotSuggestion[]>([]);
+  const [curating, setCurating] = useState(false);
+  const [localBatchSeed, setLocalBatchSeed] = useState(0);
+  const [onlyCurrentPlatform, setOnlyCurrentPlatform] = useState(false);
 
   // 手动新增排期表单
   const [showAddForm, setShowAddForm] = useState(false);
@@ -88,7 +102,111 @@ export function PlannerTab() {
   const [newPlatform, setNewPlatform] = useState<PlatformId>(platform);
   const [newTone, setNewTone] = useState<Tone>('science');
 
+  // 数据复盘内联录入表单
+  const [editingMetricsId, setEditingMetricsId] = useState<string | null>(null);
+  const [mViews, setMViews] = useState('0');
+  const [mLikes, setMLikes] = useState('0');
+  const [mCollects, setMCollects] = useState('0');
+  const [mComments, setMComments] = useState('0');
+  const [mFollowers, setMFollowers] = useState('0');
+  const [mLandingClicks, setMLandingClicks] = useState('');
+  const [mNote, setMNote] = useState('');
+
+  const reviewAnalytics = useMemo(() => computeReviewAnalytics(schedule), [schedule]);
+  const sortedReviewItems = useMemo(() => {
+    const rank = (s: ScheduleStatus) => (s === 'published' ? 0 : s === 'drafted' ? 1 : 2);
+    return [...schedule].sort(
+      (a, b) => rank(a.status) - rank(b.status) || b.date.localeCompare(a.date) || b.createdAt - a.createdAt,
+    );
+  }, [schedule]);
+
+  const openMetricsEditor = (item: ScheduleItem) => {
+    setEditingMetricsId(item.id);
+    setMViews(String(item.metrics?.views ?? ''));
+    setMLikes(String(item.metrics?.likes ?? ''));
+    setMCollects(String(item.metrics?.collects ?? ''));
+    setMComments(String(item.metrics?.comments ?? ''));
+    setMFollowers(String(item.metrics?.followers ?? ''));
+    setMLandingClicks(item.metrics?.landingClicks !== undefined ? String(item.metrics.landingClicks) : '');
+    setMNote(item.metrics?.note ?? '');
+  };
+
+  const handleSaveMetrics = (e: FormEvent, id: string) => {
+    e.preventDefault();
+    updateScheduleMetrics(id, {
+      views: Number(mViews) || 0,
+      likes: Number(mLikes) || 0,
+      collects: Number(mCollects) || 0,
+      comments: Number(mComments) || 0,
+      followers: Number(mFollowers) || 0,
+      landingClicks: mLandingClicks.trim() !== '' ? Number(mLandingClicks) || 0 : undefined,
+      note: mNote,
+    });
+    setEditingMetricsId(null);
+  };
+
+  const handleComposeByCombo = (targetPlatform: PlatformId, targetTone: Tone) => {
+    setPlatform(targetPlatform);
+    setTone(targetTone);
+    setActiveSubTab('compose');
+    showToast(`已按「${getPlatformSpec(targetPlatform).shortName} · ${TONE_META[targetTone].label}」最强组合开写`);
+  };
+
   const seasonalHotspots = useMemo(() => getSeasonalHotspots(new Date()), []);
+  const activePlatformSpec = getPlatformSpec(platform);
+  const displayedHotspots = useMemo(() => {
+    const merged = [...curatedHotspots, ...seasonalHotspots];
+    if (!onlyCurrentPlatform) return merged;
+    return merged.filter((h) => h.platform === platform);
+  }, [curatedHotspots, onlyCurrentPlatform, platform, seasonalHotspots]);
+
+  const handleCurateHotspots = async () => {
+    if (curating) return;
+    if (!isApiReady(api)) {
+      const nextSeed = localBatchSeed + 1;
+      setLocalBatchSeed(nextSeed);
+      const localItems = curateLocalHotspotsForPlatform(platform, nextSeed);
+      setCuratedHotspots(localItems);
+      showToast(`已为「${activePlatformSpec.shortName}」刷新 ${localItems.length} 条精选热点`);
+      return;
+    }
+
+    setCurating(true);
+    try {
+      const month = new Date().getMonth() + 1;
+      const aiItems = await chatCurateHotspots(api, activePlatformSpec.name, month, viralInput.trim(), {
+        timeoutMs: CHAT_TIMEOUT_MS,
+        onUsage: (u) =>
+          recordModelUsage({
+            model: u.model,
+            kind: 'text',
+            promptTokens: u.promptTokens,
+            completionTokens: u.completionTokens,
+            imageTokens: 0,
+            totalTokens: u.totalTokens,
+            detail: `热点提炼 · ${activePlatformSpec.shortName}`,
+          }),
+      });
+      setCuratedHotspots(
+        aiItems.map((item, idx) => ({
+          id: `ai-hot-${Date.now()}-${idx}`,
+          topic: item.topic,
+          tone: item.tone,
+          platform,
+          tag: item.tag,
+          reason: item.reason,
+        })),
+      );
+      showToast(`AI 已为「${activePlatformSpec.shortName}」实时提炼 ${aiItems.length} 条热点选题`);
+    } catch (err) {
+      const nextSeed = localBatchSeed + 1;
+      setLocalBatchSeed(nextSeed);
+      setCuratedHotspots(curateLocalHotspotsForPlatform(platform, nextSeed));
+      showToast(`AI 提炼失败，已回退本地热点：${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
+      setCurating(false);
+    }
+  };
 
   const weekDates = useMemo(() => getWeekDates(anchorIso), [anchorIso]);
   const anchorDate = useMemo(() => parseDateIso(anchorIso), [anchorIso]);
@@ -233,14 +351,14 @@ export function PlannerTab() {
 
   return (
     <div className="p-5 space-y-5">
-      {/* 顶部双视图分段切换 */}
-      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl glass-segmented" role="tablist" aria-label="热点排期视图">
+      {/* 顶部三视图分段切换 */}
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl glass-segmented" role="tablist" aria-label="热点排期视图">
         <button
           type="button"
           role="tab"
           aria-selected={mode === 'radar'}
           onClick={() => setMode('radar')}
-          className={`studio-focus micro-press inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs transition-colors ${
+          className={`studio-focus micro-press inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs transition-colors whitespace-nowrap ${
             mode === 'radar'
               ? 'glass-thumb-active font-medium text-white'
               : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
@@ -255,7 +373,7 @@ export function PlannerTab() {
           role="tab"
           aria-selected={mode === 'calendar'}
           onClick={() => setMode('calendar')}
-          className={`studio-focus micro-press inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs transition-colors ${
+          className={`studio-focus micro-press inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs transition-colors whitespace-nowrap ${
             mode === 'calendar'
               ? 'glass-thumb-active font-medium text-white'
               : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
@@ -266,6 +384,24 @@ export function PlannerTab() {
             strokeWidth={1.75}
           />
           <span>内容日历</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'review'}
+          onClick={() => setMode('review')}
+          className={`studio-focus micro-press inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs transition-colors whitespace-nowrap ${
+            mode === 'review'
+              ? 'glass-thumb-active font-medium text-white'
+              : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+          }`}
+        >
+          <BarChart3
+            className={`w-3.5 h-3.5 ${mode === 'review' ? 'text-[#F08A3C]' : 'text-zinc-400'}`}
+            strokeWidth={1.75}
+          />
+          <span>数据复盘</span>
         </button>
       </div>
 
@@ -339,53 +475,87 @@ export function PlannerTab() {
 
           {/* 季节与常青猫宠热点雷达 */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-zinc-300">当季猫宠热点与常青爆款雷达</span>
-              <span className="text-[11px] font-mono text-zinc-500">{new Date().getMonth() + 1} 月推荐</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-zinc-300">当季猫宠热点与常青爆款雷达</span>
+                <span className="text-[11px] font-mono text-zinc-500">{new Date().getMonth() + 1} 月推荐</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOnlyCurrentPlatform((v) => !v)}
+                  className={`studio-focus px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                    onlyCurrentPlatform
+                      ? 'accent-chip-active'
+                      : 'glass-subcard text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  {onlyCurrentPlatform ? `仅看${activePlatformSpec.shortName}` : '全部平台'}
+                </button>
+                <button
+                  type="button"
+                  disabled={curating}
+                  onClick={() => void handleCurateHotspots()}
+                  className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-[#FAD0AA] hover:text-white disabled:opacity-50 whitespace-nowrap"
+                >
+                  {curating ? (
+                    <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.8} />
+                  ) : (
+                    <RefreshCw className="w-3 h-3" strokeWidth={1.8} />
+                  )}
+                  <span>{curating ? '提炼中…' : `提炼${activePlatformSpec.shortName}热点`}</span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2">
-              {seasonalHotspots.map((item) => {
-                const pSpec = getPlatformSpec(item.platform);
-                return (
-                  <div
-                    key={item.id}
-                    className="p-3.5 rounded-2xl glass-subcard hover:bg-white/[0.07] transition-colors space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-xs font-medium text-zinc-100 leading-relaxed">{item.topic}</p>
-                      <span className="px-2 py-0.5 rounded-md bg-white/[0.08] text-zinc-300 text-[10px] shrink-0">
-                        {item.tag}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex items-center gap-1.5 text-zinc-400">
-                        <span className="px-2 py-0.5 rounded-md bg-[#F08A3C]/15 text-[#FAD0AA]">{pSpec.shortName}</span>
-                        <span>{TONE_META[item.tone].label}</span>
-                        <span className="text-zinc-500">· {item.reason}</span>
+              {displayedHotspots.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-6 text-center rounded-2xl glass-subcard">
+                  当前平台暂无内置热点，点击右上角「提炼{activePlatformSpec.shortName}热点」即可一键生成。
+                </p>
+              ) : (
+                displayedHotspots.map((item) => {
+                  const pSpec = getPlatformSpec(item.platform);
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-3.5 rounded-2xl glass-subcard hover:bg-white/[0.07] transition-colors space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-zinc-100 leading-relaxed">{item.topic}</p>
+                        <span className="px-2 py-0.5 rounded-md bg-white/[0.08] text-zinc-300 text-[10px] shrink-0">
+                          {item.tag}
+                        </span>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleQuickAddToSchedule(item)}
-                          className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-zinc-200 hover:text-white"
-                        >
-                          <CalendarPlus className="w-3 h-3" strokeWidth={1.75} />
-                          <span>加入排期</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleComposeDirectly(item)}
-                          className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[#FAD0AA] hover:text-white"
-                        >
-                          <span>去创作</span>
-                          <ArrowRight className="w-3 h-3" strokeWidth={1.75} />
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 text-zinc-400">
+                          <span className="px-2 py-0.5 rounded-md bg-[#F08A3C]/15 text-[#FAD0AA]">{pSpec.shortName}</span>
+                          <span>{TONE_META[item.tone].label}</span>
+                          <span className="text-zinc-500">· {item.reason}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAddToSchedule(item)}
+                            className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-zinc-200 hover:text-white"
+                          >
+                            <CalendarPlus className="w-3 h-3" strokeWidth={1.75} />
+                            <span>加入排期</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleComposeDirectly(item)}
+                            className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[#FAD0AA] hover:text-white"
+                          >
+                            <span>去创作</span>
+                            <ArrowRight className="w-3 h-3" strokeWidth={1.75} />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
@@ -661,6 +831,292 @@ export function PlannerTab() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ==================== 视图 3：发布数据复盘与爆款洞察 ==================== */}
+      {mode === 'review' && (
+        <div key="review" className="space-y-5 panel-enter">
+          {/* 4 项核心 KPI 卡片 */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+              <div className="text-[11px] text-zinc-400">累计总阅读</div>
+              <div className="text-lg font-semibold font-mono tabular-nums text-white">
+                {reviewAnalytics.totalViews.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-zinc-500 font-mono">
+                已复盘 {reviewAnalytics.trackedCount} 篇
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+              <div className="text-[11px] text-zinc-400">总互动数</div>
+              <div className="text-lg font-semibold font-mono tabular-nums text-[#FAD0AA]">
+                {reviewAnalytics.totalEngagements.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-zinc-500">点赞 + 收藏 + 评论</div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+              <div className="text-[11px] text-zinc-400">平均互动率</div>
+              <div className="text-lg font-semibold font-mono tabular-nums text-emerald-300">
+                {reviewAnalytics.avgEngagementRate}%
+              </div>
+              <div className="text-[10px] text-zinc-500">互动 / 阅读</div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
+              <div className="text-[11px] text-zinc-400">累计净涨粉</div>
+              <div className="text-lg font-semibold font-mono tabular-nums text-white">
+                +{reviewAnalytics.totalFollowers.toLocaleString()}
+              </div>
+              <div className="text-[10px] text-zinc-500">已录入稿件汇总</div>
+            </div>
+          </div>
+
+          {/* 高转化「平台 × 调性」洞察 */}
+          <div className="p-4 rounded-2xl glass-subcard space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                <TrendingUp className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.75} />
+                <span>高转化「平台 × 调性」洞察</span>
+              </div>
+              <span className="text-[11px] text-zinc-500">按篇均阅读与互动率排序</span>
+            </div>
+
+            {reviewAnalytics.topCombos.length === 0 ? (
+              <p className="text-xs text-zinc-500 py-4 text-center">
+                在下方为已发布排期录入阅读、点赞、收藏与涨粉数据后，这里会自动沉淀你的最强爆款组合。
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {reviewAnalytics.topCombos.map((combo, idx) => {
+                  const pSpec = getPlatformSpec(combo.platform);
+                  return (
+                    <div
+                      key={combo.key}
+                      className="p-3 rounded-xl bg-black/20 border border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span className="px-1.5 py-0.5 rounded bg-[#F08A3C]/20 text-[#FAD0AA] font-mono text-[10px]">
+                            TOP {idx + 1}
+                          </span>
+                          <span className="font-medium text-zinc-100">{pSpec.shortName}</span>
+                          <span className="text-zinc-500">×</span>
+                          <span className="text-zinc-200">{TONE_META[combo.tone]?.label ?? combo.tone}</span>
+                          <span className="text-[11px] text-zinc-500 font-mono">({combo.posts} 篇)</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400 font-mono tabular-nums">
+                          <span>篇均阅读 {combo.avgViews.toLocaleString()}</span>
+                          <span className="text-emerald-300">互动率 {combo.engagementRate}%</span>
+                          <span>净涨粉 +{combo.totalFollowers.toLocaleString()}</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleComposeByCombo(combo.platform, combo.tone)}
+                        className="studio-focus micro-press glass-cta-primary inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0"
+                      >
+                        <span>按此组合开写</span>
+                        <ArrowRight className="w-3 h-3" strokeWidth={1.85} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 单篇数据录入与复盘列表 */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-zinc-300">单篇数据录入与复盘</span>
+              {schedule.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMode('calendar')}
+                  className="studio-focus text-[11px] text-[#FAD0AA] hover:text-white"
+                >
+                  去内容日历添加排期 →
+                </button>
+              )}
+            </div>
+
+            {sortedReviewItems.length === 0 ? (
+              <div className="p-6 rounded-2xl glass-subcard text-center space-y-2.5">
+                <p className="text-xs text-zinc-400">当前排期为空，先去内容日历排期或一键排满本周 7 天。</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fillWeekSchedule(anchorIso);
+                  }}
+                  className="studio-focus micro-press glass-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs text-zinc-200 hover:text-white"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.8} />
+                  <span>一键生成本周排期</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {sortedReviewItems.map((item) => {
+                  const pSpec = getPlatformSpec(item.platform);
+                  const st = STATUS_META[item.status];
+                  const isEditing = editingMetricsId === item.id;
+                  const m = item.metrics;
+                  const itemEng = m ? m.likes + m.collects + m.comments : 0;
+                  const itemRate = m && m.views > 0 ? ((itemEng / m.views) * 100).toFixed(1) : '0.0';
+
+                  return (
+                    <div key={item.id} className="p-3.5 rounded-2xl glass-subcard space-y-2.5">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <p className="text-xs font-medium text-zinc-100 leading-relaxed break-words">{item.topic}</p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="font-mono text-zinc-500 tabular-nums">{item.date}</span>
+                            <span className="px-2 py-0.5 rounded-md bg-[#F08A3C]/15 text-[#FAD0AA]">
+                              {pSpec.shortName}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-white/[0.07] text-zinc-300">
+                              {TONE_META[item.tone]?.label ?? item.tone}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-md border text-[10px] ${st.badgeClass}`}>
+                              {st.label}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => (isEditing ? setEditingMetricsId(null) : openMetricsEditor(item))}
+                          className="studio-focus micro-press glass-btn px-2.5 py-1 rounded-lg text-[11px] text-zinc-200 hover:text-white whitespace-nowrap shrink-0"
+                        >
+                          {isEditing ? '收起' : m ? '更新数据' : '录入数据'}
+                        </button>
+                      </div>
+
+                      {m && !isEditing && (
+                        <div className="pt-2 hairline-t space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] font-mono tabular-nums text-zinc-300">
+                            <span>阅读 {m.views.toLocaleString()}</span>
+                            <span>点赞 {m.likes.toLocaleString()}</span>
+                            <span>收藏 {m.collects.toLocaleString()}</span>
+                            <span>评论 {m.comments.toLocaleString()}</span>
+                            <span className="text-emerald-300">互动率 {itemRate}%</span>
+                            <span className="text-[#FAD0AA]">涨粉 +{m.followers.toLocaleString()}</span>
+                            {typeof m.landingClicks === 'number' && m.landingClicks > 0 && (
+                              <span className="text-sky-300">
+                                落地页跳转 {m.landingClicks.toLocaleString()}
+                                {m.views > 0 ? ` (${((m.landingClicks / m.views) * 100).toFixed(1)}%)` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {m.note && (
+                            <p className="text-[11px] text-zinc-400 leading-relaxed">复盘心得：{m.note}</p>
+                          )}
+                        </div>
+                      )}
+
+                      {isEditing && (
+                        <form
+                          onSubmit={(e) => handleSaveMetrics(e, item.id)}
+                          className="pt-2.5 hairline-t space-y-2.5 panel-enter"
+                        >
+                          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                            <label className="space-y-1 block">
+                              <span className="text-[10px] text-zinc-400 block">阅读/曝光</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="阅读数"
+                                value={mViews}
+                                onChange={(e) => setMViews(e.target.value)}
+                                className="studio-focus glass-input w-full px-2 py-1.5 rounded-lg text-xs font-mono text-white"
+                              />
+                            </label>
+                            <label className="space-y-1 block">
+                              <span className="text-[10px] text-zinc-400 block">点赞</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="点赞数"
+                                value={mLikes}
+                                onChange={(e) => setMLikes(e.target.value)}
+                                className="studio-focus glass-input w-full px-2 py-1.5 rounded-lg text-xs font-mono text-white"
+                              />
+                            </label>
+                            <label className="space-y-1 block">
+                              <span className="text-[10px] text-zinc-400 block">收藏</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="收藏数"
+                                value={mCollects}
+                                onChange={(e) => setMCollects(e.target.value)}
+                                className="studio-focus glass-input w-full px-2 py-1.5 rounded-lg text-xs font-mono text-white"
+                              />
+                            </label>
+                            <label className="space-y-1 block">
+                              <span className="text-[10px] text-zinc-400 block">评论</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="评论数"
+                                value={mComments}
+                                onChange={(e) => setMComments(e.target.value)}
+                                className="studio-focus glass-input w-full px-2 py-1.5 rounded-lg text-xs font-mono text-white"
+                              />
+                            </label>
+                            <label className="space-y-1 block">
+                              <span className="text-[10px] text-zinc-400 block">涨粉</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="涨粉数"
+                                value={mFollowers}
+                                onChange={(e) => setMFollowers(e.target.value)}
+                                className="studio-focus glass-input w-full px-2 py-1.5 rounded-lg text-xs font-mono text-white"
+                              />
+                            </label>
+                            <label className="space-y-1 block">
+                              <span className="text-[10px] text-zinc-400 block">落地页跳转</span>
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label="落地页跳转数"
+                                value={mLandingClicks}
+                                onChange={(e) => setMLandingClicks(e.target.value)}
+                                placeholder="选填"
+                                className="studio-focus glass-input w-full px-2 py-1.5 rounded-lg text-xs font-mono text-white placeholder:text-zinc-600"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              aria-label="复盘心得"
+                              value={mNote}
+                              onChange={(e) => setMNote(e.target.value)}
+                              placeholder="选填：记录爆点或避坑点（如：封面对比图点击率高、痛点开头留存好）"
+                              className="studio-focus glass-input flex-1 px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                            />
+                            <button
+                              type="submit"
+                              className="studio-focus micro-press glass-cta-primary px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0"
+                            >
+                              保存复盘
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

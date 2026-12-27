@@ -1,4 +1,4 @@
-import type { ApiConfig, ChecklistItem, ThemeKey, Tone, WechatTheme, WordCount } from './types';
+import type { ApiConfig, CatProfile, ChecklistItem, ThemeKey, Tone, WechatTheme, WordCount } from './types';
 
 export const TONE_META: Record<Tone, { label: string; name: string; angles: string[]; defaultAngle: string }> = {
   science: {
@@ -146,3 +146,49 @@ export const DEFAULT_PROFILES: import('./types').AccountProfile[] = [
 export const HISTORY_LIMIT = 20;
 export const CHAT_TIMEOUT_MS = 120_000;
 export const IMAGE_TIMEOUT_MS = 320_000;
+
+export const DEFAULT_SNIPPETS: import('./types').SnippetItem[] = [
+  {
+    id: 'snp_disclaimer',
+    title: '科普免责声明',
+    category: 'disclaimer',
+    content: '> 温馨提示：本文为日常养猫经验与基础科普，如猫咪出现持续呕吐、拒食、闭尿或呼吸急促，请第一时间前往正规宠物医院咨询执业兽医。',
+  },
+  {
+    id: 'snp_cta',
+    title: '文末晒猫互动',
+    category: 'cta',
+    content: '**今日互动**：你家毛孩子有过类似的“名场面”吗？欢迎在评论区晒出猫咪品种与月龄，一起交流养猫心得！',
+  },
+  {
+    id: 'snp_transition',
+    title: '7日换粮过渡口诀',
+    category: 'quote',
+    content: '- **第 1–2 天**：25% 新粮 + 75% 旧粮\n- **第 3–4 天**：50% 新粮 + 50% 旧粮\n- **第 5–6 天**：75% 新粮 + 25% 旧粮\n- **第 7 天起**：100% 切换新粮（全程观察便便形态）',
+  },
+  {
+    id: 'snp_profile',
+    title: '自家猫咪档案',
+    category: 'profile',
+    content: '> **出镜主角**：橘座｜3岁已绝育公猫｜6.2kg｜干饭积极分子、最爱冻干鸡肉与快递纸箱。',
+  },
+];
+
+export const DEFAULT_CAT_PROFILES: CatProfile[] = [
+  {
+    id: 'cat_juzuo',
+    name: '橘座',
+    breed: '中华田园橘白',
+    age: '3岁',
+    personality: '干饭王、粘人精、换粮易软便',
+    visualPrompt: 'a chubby ginger and white domestic shorthair cat with warm amber eyes',
+  },
+  {
+    id: 'cat_meiqiu',
+    name: '煤球',
+    breed: '玄猫/短毛黑猫',
+    age: '1岁半',
+    personality: '社恐、跑酷选手、爱啃纸箱',
+    visualPrompt: 'a sleek glossy black shorthair cat with bright golden eyes',
+  },
+];

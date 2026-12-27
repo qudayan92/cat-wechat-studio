@@ -99,6 +99,30 @@ export function getSeasonalHotspots(date: Date = new Date()): HotspotSuggestion[
   return [...SEASONAL_BY_QUARTER[quarter], ...EVERGREEN_HOTSPOTS];
 }
 
+const LOCAL_EXTRA_HOTSPOTS: Array<{ topic: string; tone: Tone; tag: string; reason: string }> = [
+  { topic: '猫咪突然乱尿在床上不是报复！3步区分发情、应激与自发性膀胱炎', tone: 'science', tag: '高频痛点', reason: '搜索量常年居高不下，极易被收藏转发' },
+  { topic: '多猫家庭总是打架哈气？新猫隔离与气味交换 14 天标准流程', tone: 'science', tag: '多猫刚需', reason: '二胎猫家庭核心痛点，实操步骤清晰' },
+  { topic: '从不敢靠近人到主动翻肚皮：收养一只胆小流浪猫的第 100 天', tone: 'story', tag: '治愈连载', reason: '成长对比反差强，适合图集或长文叙事' },
+  { topic: '给猫剪指甲像拆炸弹？实测 3 种保定手法让逆子乖乖伸爪', tone: 'roast', tag: '实用吐槽', reason: '兼具搞笑画面感与实用干货，评论区共鸣强' },
+  { topic: '猫粮配料表里的“肉粉”和“鲜肉”差在哪？30 秒看懂避坑口诀', tone: 'science', tag: '成分避坑', reason: '消费决策刚需，适合兴趣卡与科普长文' },
+];
+
+/** 零密钥本地提炼一批面向当前平台的热点选题（按批号轮换不重样） */
+export function curateLocalHotspotsForPlatform(
+  platform: PlatformId,
+  batchSeed = 0,
+): HotspotSuggestion[] {
+  const rotated = LOCAL_EXTRA_HOTSPOTS.map((_, i) => LOCAL_EXTRA_HOTSPOTS[(i + batchSeed) % LOCAL_EXTRA_HOTSPOTS.length]);
+  return rotated.slice(0, 4).map((item, idx) => ({
+    id: `cur-${batchSeed}-${idx}`,
+    topic: item.topic,
+    tone: item.tone,
+    platform,
+    tag: item.tag,
+    reason: item.reason,
+  }));
+}
+
 /** 离线爆款文案拆解：从粘贴的爆款标题/正文提取核心关键词，拆解为 3 个不同调性的猫宠切入选题 */
 export function decomposeViralCopyLocally(rawText: string, targetPlatform: PlatformId): HotspotSuggestion[] {
   const clean = rawText

@@ -7,6 +7,7 @@ import {
   Download,
   FileCode2,
   FileText,
+  ImageDown,
   Monitor,
   MoreHorizontal,
   PenLine,
@@ -15,11 +16,14 @@ import {
   Smartphone,
   Trash2,
 } from 'lucide-react';
+import { DouyinCardSimulator } from './DouyinCardSimulator';
 import { WechatPublishModal } from './WechatPublishModal';
 import { DEFAULT_ACCOUNT, THEME_KEYS, WECHAT_THEMES } from '../constants';
 import { copyRichHtml, copyText } from '../lib/clipboard';
-import { exportDraftHtml, exportDraftMarkdown } from '../lib/exporter';
+import { buildAiWorkshopPrompt } from '../lib/douyinCard';
+import { exportDraftHtml, exportDraftMarkdown, exportDraftText } from '../lib/exporter';
 import { domToMarkdown } from '../lib/htmlToMarkdown';
+import { computeReadingStats, exportDraftLongImage } from '../lib/longImageExporter';
 import { buildCopyHtml, IMG_TOKEN_PREFIX, renderBodyHtml, renderFooterHtml, renderSummaryHtml } from '../lib/markdown';
 import { getPlatformSpec } from '../lib/platforms';
 import { formatDate, markdownToPlain } from '../lib/text';
@@ -43,6 +47,7 @@ export function PreviewStage() {
   const activeProfileId = useStudioStore((s) => s.activeProfileId);
   const directEdit = useStudioStore((s) => s.directEdit);
   const draft = useStudioStore((s) => s.draft);
+  const douyinCard = useStudioStore((s) => s.douyinCard);
 
   const setTheme = useStudioStore((s) => s.setTheme);
   const setAccountName = useStudioStore((s) => s.setAccountName);
@@ -73,6 +78,7 @@ export function PreviewStage() {
   const activeTitle = draft.titles[draft.selectedTitleIdx] || '未命名猫宠推文';
   const displayAccount = accountName.trim() || DEFAULT_ACCOUNT;
   const dateStr = useMemo(() => formatDate(new Date(draft.createdAt || Date.now())), [draft.createdAt]);
+  const readingStats = useMemo(() => computeReadingStats(draft.article), [draft.article]);
 
   const resolveImage = useCallback(
     (token: string) => {
@@ -111,7 +117,7 @@ export function PreviewStage() {
     if (!directEdit && bodyRef.current) {
       bodyRef.current.innerHTML = bodyHtml;
     }
-  }, [bodyHtml, directEdit]);
+  }, [bodyHtml, directEdit, draft.id, themeKey]);
 
   useEffect(() => {
     if (directEdit && bodyRef.current) {
@@ -151,7 +157,9 @@ export function PreviewStage() {
     }
 
     let ok = false;
-    if (spec.copyFormat === 'markdown') {
+    if (platform === 'douyin_card') {
+      ok = await copyText(buildAiWorkshopPrompt(douyinCard, displayAccount));
+    } else if (spec.copyFormat === 'markdown') {
       ok = await copyText(`# ${activeTitle}\n\n${articleToCopy}`);
     } else if (spec.copyFormat === 'plain_social') {
       ok = await copyText(`${activeTitle}\n\n${markdownToPlain(articleToCopy)}`);
@@ -172,8 +180,11 @@ export function PreviewStage() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     }
-    showToast(ok ? `已复制【${spec.name}】发布内容` : '复制失败', !ok);
-  }, [activeTitle, directEdit, displayAccount, draft.article, draft.summary, footerCta, resolveImage, showToast, spec.copyFormat, spec.name, theme, updateArticle]);
+    showToast(
+      ok ? (platform === 'douyin_card' ? '已复制抖音 AI 工坊标准创作指令' : `已复制【${spec.name}】发布内容`) : '复制失败',
+      !ok,
+    );
+  }, [activeTitle, directEdit, displayAccount, douyinCard, draft.article, draft.summary, footerCta, platform, resolveImage, showToast, spec.copyFormat, spec.name, theme, updateArticle]);
 
   const handleAddProfile = (e: FormEvent) => {
     e.preventDefault();
@@ -202,6 +213,29 @@ export function PreviewStage() {
     });
     setExportMenuOpen(false);
     showToast(`已导出 ${filename}`);
+  };
+
+  const handleExportText = () => {
+    if (directEdit) syncBodyEditsToMarkdown();
+    const filename = exportDraftText(useStudioStore.getState().draft, displayAccount);
+    setExportMenuOpen(false);
+    showToast(`已导出 ${filename}`);
+  };
+
+  const handleExportLongImage = () => {
+    if (directEdit) syncBodyEditsToMarkdown();
+    try {
+      const filename = exportDraftLongImage({
+        draft: useStudioStore.getState().draft,
+        account: displayAccount,
+        footerCta,
+        theme,
+      });
+      setExportMenuOpen(false);
+      showToast(`已生成并下载长图 ${filename}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '长图渲染失败', true);
+    }
   };
 
   useEffect(() => {
@@ -424,7 +458,15 @@ export function PreviewStage() {
             </button>
 
             {exportMenuOpen && (
-              <div className="modal-enter glass-popover absolute right-0 mt-2.5 w-48 rounded-2xl p-1.5 z-40 space-y-1">
+              <div className="modal-enter glass-popover absolute right-0 mt-2.5 w-52 rounded-2xl p-1.5 z-40 space-y-1">
+                <button
+                  type="button"
+                  onClick={handleExportLongImage}
+                  className="studio-focus w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-zinc-100 hover:bg-white/[0.08] transition-colors text-left"
+                >
+                  <ImageDown className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.75} />
+                  <span>导出长图海报 (.png)</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleExportMd}
@@ -440,6 +482,14 @@ export function PreviewStage() {
                 >
                   <FileCode2 className="w-3.5 h-3.5 text-zinc-300" strokeWidth={1.75} />
                   <span>导出网页 (.html)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportText}
+                  className="studio-focus w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-zinc-100 hover:bg-white/[0.08] transition-colors text-left"
+                >
+                  <FileText className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.75} />
+                  <span>导出纯文本 (.txt)</span>
                 </button>
               </div>
             )}
@@ -473,12 +523,21 @@ export function PreviewStage() {
         </div>
       </div>
 
-      {/* 外层苹果磨玻璃 / 钛金属边框 + 内层纯净白纸校样 */}
-      <div
-        className={`w-full flex-1 min-h-0 flex flex-col transition-[max-width,border-radius] duration-300 ease-out ${
-          isPhone ? 'max-w-[408px] rounded-[44px] wechat-phone-bezel' : 'rounded-[26px] wechat-paper-bezel'
-        }`}
-      >
+      {/* 抖音兴趣卡模式：真实可点击的「卡面 + 落地页」双屏互动模拟器；其余平台：白纸校样 */}
+      {platform === 'douyin_card' ? (
+        <div className="w-full flex-1 min-h-0 flex flex-col items-center">
+          <DouyinCardSimulator
+            card={douyinCard}
+            accountName={displayAccount}
+            coverImageUrl={draft.imagePrompts.find((p) => Boolean(p.imageUrl))?.imageUrl}
+          />
+        </div>
+      ) : (
+        <div
+          className={`w-full flex-1 min-h-0 flex flex-col transition-[max-width,border-radius] duration-300 ease-out ${
+            isPhone ? 'max-w-[408px] rounded-[44px] wechat-phone-bezel' : 'rounded-[26px] wechat-paper-bezel'
+          }`}
+        >
         <div
           className={`w-full flex-1 min-h-0 flex flex-col bg-white text-zinc-900 overflow-hidden ${
             isPhone ? 'rounded-[34px]' : 'rounded-[18px]'
@@ -506,11 +565,16 @@ export function PreviewStage() {
                   {spec.name}
                 </span>
               </div>
-              {directEdit && (
-                <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[11px] font-medium shrink-0">
-                  编辑中（Esc 同步）
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                  {readingStats.chars.toLocaleString()} 字 · 约 {readingStats.minutes} 分钟
                 </span>
-              )}
+                {directEdit && (
+                  <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[11px] font-medium shrink-0">
+                    编辑中（Esc 同步）
+                  </span>
+                )}
+              </div>
             </div>
           )}
 
@@ -613,7 +677,8 @@ export function PreviewStage() {
             </div>
           )}
         </div>
-      </div>
+        </div>
+      )}
 
       <WechatPublishModal open={publishModalOpen} onClose={() => setPublishModalOpen(false)} />
     </section>

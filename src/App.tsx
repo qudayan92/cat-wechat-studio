@@ -27,6 +27,7 @@ function clamp(val: number, min: number, max: number): number {
 export function App() {
   const api = useStudioStore((s) => s.api);
   const discoverModels = useStudioStore((s) => s.discoverModels);
+  const refreshModelUsage = useStudioStore((s) => s.refreshModelUsage);
 
   const [layout, setLayout] = useState<LayoutPrefs>(() => {
     const saved = loadStorage<Partial<LayoutPrefs>>(STORAGE_KEYS.LAYOUT, {});
@@ -52,6 +53,7 @@ export function App() {
     if (isApiReady(api)) {
       discoverModels();
     }
+    void refreshModelUsage(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

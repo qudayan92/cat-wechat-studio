@@ -176,4 +176,40 @@ describe('useStudioStore', () => {
     expect(useStudioStore.getState().platform).toBe('zhihu');
     expect(useStudioStore.getState().wordCount).toBe(1800);
   });
+
+  it('adds, inserts with undo support, and deletes reusable cat snippets', () => {
+    const beforeCount = useStudioStore.getState().snippets.length;
+    useStudioStore.getState().addSnippet('自定义测试金句', 'quote', '> 猫咪是家里最温柔的小太阳。');
+    expect(useStudioStore.getState().snippets).toHaveLength(beforeCount + 1);
+
+    const added = useStudioStore.getState().snippets[0];
+    useStudioStore.getState().insertSnippetToArticle(added.id);
+    expect(useStudioStore.getState().draft.article).toContain('猫咪是家里最温柔的小太阳。');
+
+    useStudioStore.getState().undoLastOptimization();
+    expect(useStudioStore.getState().draft.article).not.toContain('猫咪是家里最温柔的小太阳。');
+
+    useStudioStore.getState().deleteSnippet(added.id);
+    expect(useStudioStore.getState().snippets).toHaveLength(beforeCount);
+  });
+
+  it('applies image overlay losslessly and restores original base image', () => {
+    const baseImg = 'data:image/png;base64,BASE';
+    const overlay1 = 'data:image/png;base64,OVERLAY1';
+    const overlay2 = 'data:image/png;base64,OVERLAY2';
+
+    useStudioStore.getState().setLocalImageForPrompt(0, baseImg);
+    useStudioStore.getState().applyImageOverlay(0, overlay1);
+    expect(useStudioStore.getState().draft.imagePrompts[0].imageUrl).toBe(overlay1);
+    expect(useStudioStore.getState().draft.imagePrompts[0].originalImageUrl).toBe(baseImg);
+
+    // Second overlay must keep original baseImg intact
+    useStudioStore.getState().applyImageOverlay(0, overlay2);
+    expect(useStudioStore.getState().draft.imagePrompts[0].imageUrl).toBe(overlay2);
+    expect(useStudioStore.getState().draft.imagePrompts[0].originalImageUrl).toBe(baseImg);
+
+    useStudioStore.getState().restoreOriginalImage(0);
+    expect(useStudioStore.getState().draft.imagePrompts[0].imageUrl).toBe(baseImg);
+    expect(useStudioStore.getState().draft.imagePrompts[0].originalImageUrl).toBeUndefined();
+  });
 });

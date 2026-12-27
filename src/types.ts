@@ -18,6 +18,8 @@ export interface ImagePrompt {
   isCustomSize?: boolean;
   /** 生成后的图片地址（http(s) URL 或 data URL） */
   imageUrl?: string;
+  /** 叠字成图前的无字底图备份，支持无损还原原图 */
+  originalImageUrl?: string;
 }
 
 /** 一篇推文的核心内容（引擎产出） */
@@ -39,6 +41,16 @@ export interface Draft extends DraftContent {
   selectedTitleIdx: number;
 }
 
+export interface CatProfile {
+  id: string;
+  name: string;
+  breed: string;
+  age: string;
+  personality: string;
+  /** 英文或中文视觉特征描述，用于配图提示词保持猫咪外观一致 */
+  visualPrompt: string;
+}
+
 export interface GenerateParams {
   platform?: PlatformId;
   topic: string;
@@ -47,6 +59,8 @@ export interface GenerateParams {
   toneLabel?: string;
   wordCount: WordCount;
   angle: string;
+  /** 可选：出镜主角猫咪档案，自动注入正文细节与配图提示词 */
+  catProfile?: CatProfile | null;
 }
 
 export interface PlatformToneOption {
@@ -126,6 +140,18 @@ export interface ArticleAuditResult {
 
 export type ScheduleStatus = 'todo' | 'drafted' | 'published';
 
+export interface ScheduleMetrics {
+  views: number;
+  likes: number;
+  collects: number;
+  comments: number;
+  followers: number;
+  /** 可选：抖音兴趣卡卡面点击进入落地页次数 */
+  landingClicks?: number;
+  note?: string;
+  updatedAt: number;
+}
+
 export interface ScheduleItem {
   id: string;
   /** YYYY-MM-DD */
@@ -135,5 +161,55 @@ export interface ScheduleItem {
   tone: Tone;
   status: ScheduleStatus;
   draftId?: string;
+  metrics?: ScheduleMetrics;
   createdAt: number;
+}
+
+export type SnippetCategory = 'disclaimer' | 'cta' | 'quote' | 'profile';
+
+export interface SnippetItem {
+  id: string;
+  title: string;
+  category: SnippetCategory;
+  content: string;
+}
+
+export type DouyinPlayType = 'quiz' | 'vote' | 'calculator' | 'challenge' | 'fortune' | 'recommend';
+
+export interface DouyinCardOption {
+  id: string;
+  label: string;
+  tag?: string;
+  isCorrect?: boolean;
+  votes?: number;
+  weightKg?: number;
+  resultTitle: string;
+  resultBody: string;
+  tips: string[];
+}
+
+export interface DouyinLandingQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  answerIdx: number;
+  explanation: string;
+}
+
+/** 抖音官方「兴趣卡」必选双结构：卡面（轻量点击交互）+ 落地页（深度体验，不重复卡面信息） */
+export interface DouyinCardSpec {
+  playType: DouyinPlayType;
+  cardFace: {
+    hookTitle: string;
+    subtitle: string;
+    ctaLabel: string;
+    options: DouyinCardOption[];
+  };
+  landingPage: {
+    heading: string;
+    intro: string;
+    disclaimer: string;
+    followCta: string;
+    extraQuestions?: DouyinLandingQuestion[];
+  };
 }

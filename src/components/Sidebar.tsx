@@ -4,6 +4,7 @@ import {
   CalendarDays,
   CheckSquare,
   FileText,
+  FlaskConical,
   History,
   Image as ImageIcon,
   PanelLeftClose,
@@ -28,6 +29,7 @@ export interface SidebarProps {
 const PRIMARY_TABS: Array<{ id: SubTab; label: string; icon: typeof PenTool }> = [
   { id: 'compose', label: '选题与生成', icon: PenTool },
   { id: 'planner', label: '热点排期', icon: CalendarDays },
+  { id: 'tools', label: '垂类工具', icon: FlaskConical },
   { id: 'titles', label: '标题与润色', icon: FileText },
   { id: 'images', label: '配图工作区', icon: ImageIcon },
   { id: 'checklist', label: '发布清单', icon: CheckSquare },
@@ -42,6 +44,7 @@ export function Sidebar({ collapsed, width, isResizing = false, onToggleCollapse
   const isRefreshingUsage = useStudioStore((s) => s.isRefreshingUsage);
 
   const setActiveSubTab = useStudioStore((s) => s.setActiveSubTab);
+  const openSettingsSection = useStudioStore((s) => s.openSettingsSection);
   const setHistoryDrawerOpen = useStudioStore((s) => s.setHistoryDrawerOpen);
   const refreshModelUsage = useStudioStore((s) => s.refreshModelUsage);
 
@@ -222,7 +225,7 @@ export function Sidebar({ collapsed, width, isResizing = false, onToggleCollapse
             <div className="px-2.5 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-between gap-2 text-[11px]">
               <button
                 type="button"
-                onClick={() => setActiveSubTab('settings')}
+                onClick={() => openSettingsSection('usage')}
                 title="点击查看消耗明细"
                 className="studio-focus flex items-center gap-1.5 min-w-0 text-left text-zinc-400 hover:text-zinc-100 transition-colors"
               >

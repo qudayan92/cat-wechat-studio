@@ -12,12 +12,19 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Trash2,
+  Type,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
-import { DEFAULT_IMAGE_MODEL } from '../constants';
+import { DEFAULT_IMAGE_MODEL, TONE_META, WECHAT_THEMES } from '../constants';
 import { copyText, downloadImage } from '../lib/clipboard';
-import { renderEditorialCoverDataUrl } from '../lib/coverGenerator';
+import {
+  composePhotoCardDataUrl,
+  OVERLAY_TEMPLATE_META,
+  renderEditorialCoverDataUrl,
+  type OverlayTemplate,
+} from '../lib/coverGenerator';
 import {
   inferGeminiAspectRatio,
   isGeminiNanoBananaModel,
@@ -68,6 +75,8 @@ export function ImagesTab() {
   const generateAllMissingImages = useStudioStore((s) => s.generateAllMissingImages);
   const switchImageModelAndRetry = useStudioStore((s) => s.switchImageModelAndRetry);
   const setLocalImageForPrompt = useStudioStore((s) => s.setLocalImageForPrompt);
+  const applyImageOverlay = useStudioStore((s) => s.applyImageOverlay);
+  const restoreOriginalImage = useStudioStore((s) => s.restoreOriginalImage);
   const updateImagePrompt = useStudioStore((s) => s.updateImagePrompt);
   const updateImageSizeSpec = useStudioStore((s) => s.updateImageSizeSpec);
   const resetImageSizeSpecs = useStudioStore((s) => s.resetImageSizeSpecs);
@@ -80,6 +89,11 @@ export function ImagesTab() {
   const fileInputsRef = useRef<Record<number, HTMLInputElement | null>>({});
   const refInputRef = useRef<HTMLInputElement | null>(null);
   const [editingSizeIdx, setEditingSizeIdx] = useState<number | null>(null);
+  const [overlayIdx, setOverlayIdx] = useState<number | null>(null);
+  const [overlayTemplate, setOverlayTemplate] = useState<OverlayTemplate>('bottom_cinema');
+  const [overlayTitle, setOverlayTitle] = useState('');
+  const [overlayBadge, setOverlayBadge] = useState('');
+  const [composingOverlay, setComposingOverlay] = useState(false);
 
   const spec = getPlatformSpec(platform);
   const activeImageModel = api.imageModel.trim() || DEFAULT_IMAGE_MODEL;
@@ -145,6 +159,44 @@ export function ImagesTab() {
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleOpenOverlayEditor = (idx: number) => {
+    if (overlayIdx === idx) {
+      setOverlayIdx(null);
+      return;
+    }
+    const activeTitle = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic;
+    setOverlayTitle(activeTitle);
+    setOverlayBadge(`${spec.shortName} · ${TONE_META[draft.tone]?.label ?? '养猫'}`);
+    setOverlayIdx(idx);
+  };
+
+  const handleApplyOverlay = async (idx: number, sourceUrl: string, width: number, height: number) => {
+    if (!overlayTitle.trim()) {
+      showToast('请输入要叠加的标题文字', true);
+      return;
+    }
+    setComposingOverlay(true);
+    try {
+      const themeAccent = WECHAT_THEMES[theme]?.accent || '#F08A3C';
+      const composed = await composePhotoCardDataUrl({
+        sourceUrl,
+        title: overlayTitle.trim(),
+        badge: overlayBadge.trim(),
+        footer: accountName.trim() || undefined,
+        template: overlayTemplate,
+        accentColor: themeAccent === '#18181B' ? '#F08A3C' : themeAccent,
+        targetWidth: width,
+        targetHeight: height,
+      });
+      applyImageOverlay(idx, composed);
+      setOverlayIdx(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '叠字成图失败', true);
+    } finally {
+      setComposingOverlay(false);
+    }
   };
 
   const handleGenerateLocalCover = (idx: number, ratio: GeminiAspectRatio, width: number, height: number) => {
@@ -587,6 +639,30 @@ export function ImagesTab() {
                       <PlusCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                       <span>插入正文</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenOverlayEditor(idx)}
+                      title="给当前图片叠加杂志大字标题与角标"
+                      className={`studio-focus micro-press inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border ${
+                        overlayIdx === idx
+                          ? 'accent-chip-active'
+                          : 'glass-btn text-zinc-200 hover:text-white border-transparent'
+                      }`}
+                    >
+                      <Type className="w-3.5 h-3.5 shrink-0 text-[#F08A3C]" strokeWidth={1.75} />
+                      <span>叠字成图</span>
+                    </button>
+                    {item.originalImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => restoreOriginalImage(idx)}
+                        title="还原无字底图"
+                        className="studio-focus micro-press glass-btn inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-zinc-300 hover:text-white text-xs whitespace-nowrap"
+                      >
+                        <Undo2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>还原原图</span>
+                      </button>
+                    )}
                     {isGeminiMode && item.imageUrl.startsWith('data:') && (
                       <button
                         type="button"
@@ -615,6 +691,57 @@ export function ImagesTab() {
                       <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                     </button>
                   </div>
+
+                  {overlayIdx === idx && (
+                    <div className="p-3 rounded-xl bg-black/25 border border-white/[0.08] space-y-2.5 text-xs panel-enter">
+                      <div className="flex flex-wrap gap-1.5">
+                        {(Object.keys(OVERLAY_TEMPLATE_META) as OverlayTemplate[]).map((tpl) => (
+                          <button
+                            key={tpl}
+                            type="button"
+                            onClick={() => setOverlayTemplate(tpl)}
+                            className={`studio-focus micro-press px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                              overlayTemplate === tpl
+                                ? 'accent-chip-active'
+                                : 'glass-subcard text-zinc-300 hover:text-white'
+                            }`}
+                          >
+                            {OVERLAY_TEMPLATE_META[tpl].label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <input
+                        type="text"
+                        aria-label="叠字大标题"
+                        value={overlayTitle}
+                        onChange={(e) => setOverlayTitle(e.target.value)}
+                        placeholder="输入封面/卡片大字标题…"
+                        className="studio-focus glass-input w-full px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                      />
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          aria-label="角标标签"
+                          value={overlayBadge}
+                          onChange={(e) => setOverlayBadge(e.target.value)}
+                          placeholder="角标文字（可选）"
+                          className="studio-focus glass-input flex-1 px-3 py-1.5 rounded-lg text-xs text-zinc-200 placeholder:text-zinc-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={composingOverlay}
+                          onClick={() =>
+                            void handleApplyOverlay(idx, item.originalImageUrl || item.imageUrl!, curWidth, curHeight)
+                          }
+                          className="studio-focus micro-press glass-cta-primary px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap disabled:opacity-50"
+                        >
+                          {composingOverlay ? '合成中…' : '应用叠字成图'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

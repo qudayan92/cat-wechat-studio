@@ -248,3 +248,207 @@ export function renderEditorialCoverDataUrl(opts: CoverCardOptions): string {
 
   return canvas.toDataURL('image/png');
 }
+
+export type OverlayTemplate = 'bottom_cinema' | 'top_magazine' | 'center_glass';
+
+export const OVERLAY_TEMPLATE_META: Record<OverlayTemplate, { label: string; desc: string }> = {
+  bottom_cinema: { label: '底部暗角大字', desc: '小红书/抖音高点击电影感底部渐变' },
+  top_magazine: { label: '顶部杂志报头', desc: '完整保留下半部猫咪主体画面' },
+  center_glass: { label: '居中金句浮卡', desc: '高级毛玻璃卡片，适合兴趣卡与贴图' },
+};
+
+export interface PhotoOverlayOptions {
+  sourceUrl: string;
+  title: string;
+  badge?: string;
+  footer?: string;
+  template: OverlayTemplate;
+  accentColor?: string;
+  targetWidth?: number;
+  targetHeight?: number;
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (/^https?:\/\//i.test(src)) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('加载底图失败（如为外链图片可能受跨域限制，建议使用本地上传或 AI 生图）'));
+    img.src = src;
+  });
+}
+
+/**
+ * 将大字标题、角标与底部水印叠加到实拍图或 AI 生成图上，输出高清成品 PNG Data URL
+ */
+export async function composePhotoCardDataUrl(opts: PhotoOverlayOptions): Promise<string> {
+  const img = await loadImageElement(opts.sourceUrl);
+  const width = Math.min(2048, Math.max(480, Math.round(opts.targetWidth || img.naturalWidth || 1080)));
+  const height = Math.min(2048, Math.max(320, Math.round(opts.targetHeight || img.naturalHeight || 1080)));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('当前浏览器不支持 Canvas 叠字渲染');
+
+  // 1. 等比裁切铺满画布 (object-cover)
+  const srcRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+  const dstRatio = width / height;
+  let sx = 0;
+  let sy = 0;
+  let sw = img.naturalWidth;
+  let sh = img.naturalHeight;
+  if (srcRatio > dstRatio) {
+    sw = img.naturalHeight * dstRatio;
+    sx = (img.naturalWidth - sw) / 2;
+  } else {
+    sh = img.naturalWidth / dstRatio;
+    sy = (img.naturalHeight - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+
+  const accent = opts.accentColor || '#F08A3C';
+  const padX = Math.round(width * 0.065);
+  const maxTextWidth = width - padX * 2;
+  const baseFont = Math.round(Math.min(width, height) * (height > width ? 0.068 : 0.088));
+  const titleFontSize = Math.max(26, Math.min(64, baseFont));
+  const unitsPerLine = Math.max(9, Math.floor(maxTextWidth / (titleFontSize * 1.02)));
+  const titleLines = wrapCoverLines(opts.title, unitsPerLine, height > width ? 3 : 2);
+  const lineHeight = Math.round(titleFontSize * 1.32);
+  const badgeText = (opts.badge || '').trim();
+  const footerText = (opts.footer || '').trim();
+
+  if (opts.template === 'bottom_cinema') {
+    // 底部柔和暗角渐变
+    const grad = ctx.createLinearGradient(0, height * 0.42, 0, height);
+    grad.addColorStop(0, 'rgba(10, 11, 16, 0)');
+    grad.addColorStop(0.55, 'rgba(10, 11, 16, 0.56)');
+    grad.addColorStop(1, 'rgba(10, 11, 16, 0.88)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, height * 0.42, width, height * 0.58);
+
+    const footerH = footerText ? Math.round(titleFontSize * 0.65) : 0;
+    const blockH = titleLines.length * lineHeight + footerH + (badgeText ? 46 : 0);
+    let cursorY = height - Math.round(height * 0.065) - blockH;
+
+    if (badgeText) {
+      const badgeFont = Math.max(15, Math.round(titleFontSize * 0.38));
+      ctx.font = `600 ${badgeFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const bw = Math.min(ctx.measureText(badgeText).width + 28, maxTextWidth);
+      const bh = Math.round(badgeFont * 1.85);
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.roundRect(padX, cursorY, bw, bh, bh / 2);
+      ctx.fill();
+      ctx.fillStyle = '#14100C';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeText, padX + 14, cursorY + bh / 2, bw - 28);
+      cursorY += bh + 14;
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${titleFontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textBaseline = 'top';
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = 12;
+    titleLines.forEach((line, i) => {
+      ctx.fillText(line, padX, cursorY + i * lineHeight, maxTextWidth);
+    });
+    ctx.shadowBlur = 0;
+
+    if (footerText) {
+      const fSize = Math.max(14, Math.round(titleFontSize * 0.36));
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+      ctx.font = `500 ${fSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillText(footerText, padX, cursorY + titleLines.length * lineHeight + 8, maxTextWidth);
+    }
+  } else if (opts.template === 'top_magazine') {
+    const headerH = Math.min(height * 0.44, Math.round(titleLines.length * lineHeight + (badgeText ? 76 : 48) + 28));
+    ctx.fillStyle = 'rgba(250, 248, 244, 0.94)';
+    ctx.fillRect(0, 0, width, headerH);
+    ctx.fillStyle = accent;
+    ctx.fillRect(0, headerH - 4, width, 4);
+
+    let cursorY = 24;
+    if (badgeText) {
+      const badgeFont = Math.max(14, Math.round(titleFontSize * 0.36));
+      ctx.font = `600 ${badgeFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillStyle = accent;
+      ctx.textBaseline = 'top';
+      ctx.fillText(badgeText, padX, cursorY, maxTextWidth);
+      cursorY += Math.round(badgeFont * 1.65);
+    }
+
+    ctx.fillStyle = '#18181B';
+    ctx.font = `700 ${titleFontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textBaseline = 'top';
+    titleLines.forEach((line, i) => {
+      ctx.fillText(line, padX, cursorY + i * lineHeight, maxTextWidth);
+    });
+
+    if (footerText) {
+      const fSize = Math.max(13, Math.round(titleFontSize * 0.34));
+      ctx.font = `600 ${fSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const fw = ctx.measureText(footerText).width + 24;
+      const fh = Math.round(fSize * 1.9);
+      ctx.fillStyle = 'rgba(18, 19, 24, 0.72)';
+      ctx.beginPath();
+      ctx.roundRect(width - padX - fw, height - fh - 22, fw, fh, fh / 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(footerText, width - padX - fw + 12, height - fh / 2 - 22);
+    }
+  } else {
+    // center_glass：居中高级毛玻璃浮卡
+    const cardPadX = Math.round(width * 0.06);
+    const cardPadY = Math.round(titleFontSize * 0.75);
+    const cardW = Math.round(width * 0.84);
+    const cardInnerW = cardW - cardPadX * 2;
+    const badgeH = badgeText ? Math.round(titleFontSize * 0.75) : 0;
+    const footerH = footerText ? Math.round(titleFontSize * 0.65) : 0;
+    const cardH = Math.min(height * 0.72, cardPadY * 2 + badgeH + titleLines.length * lineHeight + footerH + 16);
+    const cardX = Math.round((width - cardW) / 2);
+    const cardY = Math.round((height - cardH) / 2);
+
+    ctx.fillStyle = 'rgba(16, 17, 23, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(cardX, cardY, cardW, cardH, 24);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    let cursorY = cardY + cardPadY;
+    ctx.textAlign = 'center';
+
+    if (badgeText) {
+      const badgeFont = Math.max(14, Math.round(titleFontSize * 0.36));
+      ctx.font = `600 ${badgeFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillStyle = accent;
+      ctx.textBaseline = 'top';
+      ctx.fillText(badgeText, width / 2, cursorY, cardInnerW);
+      cursorY += badgeH;
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${titleFontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textBaseline = 'top';
+    titleLines.forEach((line, i) => {
+      ctx.fillText(line, width / 2, cursorY + i * lineHeight, cardInnerW);
+    });
+
+    if (footerText) {
+      const fSize = Math.max(14, Math.round(titleFontSize * 0.34));
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.font = `500 ${fSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillText(footerText, width / 2, cursorY + titleLines.length * lineHeight + 10, cardInnerW);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  return canvas.toDataURL('image/png');
+}

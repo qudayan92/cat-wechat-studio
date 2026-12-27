@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildWeeklySchedulePlan,
+  curateLocalHotspotsForPlatform,
   decomposeViralCopyLocally,
   getMonthGridDates,
   getSeasonalHotspots,
@@ -59,5 +60,13 @@ describe('hotspot radar & content calendar planner', () => {
 
     const addedCount = useStudioStore.getState().fillWeekSchedule('2026-12-26');
     expect(addedCount).toBe(6);
+  });
+
+  it('curates rotating local hotspots tailored to the active platform', () => {
+    const batch1 = curateLocalHotspotsForPlatform('douyin_card', 0);
+    const batch2 = curateLocalHotspotsForPlatform('douyin_card', 1);
+    expect(batch1).toHaveLength(4);
+    expect(batch1.every((h) => h.platform === 'douyin_card')).toBe(true);
+    expect(batch1[0].topic).not.toBe(batch2[0].topic);
   });
 });

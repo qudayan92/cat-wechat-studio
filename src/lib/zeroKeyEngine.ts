@@ -178,14 +178,21 @@ export function generateZeroKeyDraft(params: GenerateParams): DraftContent {
   const short = shortenTopic(topic, spec.titleMaxLen <= 22 ? 12 : 18);
   const tpl = BUILDERS[tone]({ topic, angle, short });
   const imagePrompts = adaptImagePrompts(tpl.prompts, spec);
+  const cat = params.catProfile;
+  const summaryWithCat = cat
+    ? `结合我家${cat.age}${cat.breed}「${cat.name}」的真实经历：${tpl.summary}`
+    : tpl.summary;
 
   if (spec.category !== 'article') {
     const titles = tpl.titles.map((t) => clampTitle(t, spec.titleMaxLen));
-    const article = buildSocialOrCardArticle(spec, topic, angle, short, tpl.summary);
-    return { titles, summary: tpl.summary, article, imagePrompts };
+    const article = buildSocialOrCardArticle(spec, topic, angle, short, summaryWithCat);
+    return { titles, summary: summaryWithCat, article, imagePrompts };
   }
 
   const sections = [...tpl.sections];
+  if (cat) {
+    sections[0] = `先交代一下背景：我家${cat.breed}「${cat.name}」（${cat.age}，${cat.personality}）前阵子也碰到过类似情况。\n\n${sections[0]}`;
+  }
   if (spec.id === 'zhihu') {
     sections.unshift(`> **先说结论**：针对「${topic}」，从${angle}出发，最稳妥的做法是先排查环境应激与饮食结构，再结合 72 小时日常记录做温和调整。`);
   }
@@ -201,7 +208,7 @@ export function generateZeroKeyDraft(params: GenerateParams): DraftContent {
 
   return {
     titles: tpl.titles.map((t) => clampTitle(t, spec.titleMaxLen)),
-    summary: tpl.summary,
+    summary: summaryWithCat,
     article: sections.join('\n\n'),
     imagePrompts,
   };

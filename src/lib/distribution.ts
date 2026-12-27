@@ -67,3 +67,40 @@ export function buildPinnedComment(draft: Draft): string {
   };
   return promptByTone[draft.tone] || promptByTone.science;
 }
+
+/** 提取 45 秒抖音 / 视频号口播脚本（黄金 3 秒钩子 + 3 个核心要点 + 互动收尾） */
+export function buildDouyinScript(draft: Draft): string {
+  const title = (draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic || '养猫干货').trim();
+  const highlights = extractHighlights(draft.article, 3);
+  const tags = (TONE_TAGS[draft.tone] || TONE_TAGS.science).slice(0, 4).join(' ');
+
+  return [
+    `【0-3秒 黄金钩子】养猫的先别划走！${title}`,
+    '',
+    '【4-35秒 核心口播】',
+    ...(highlights.length > 0
+      ? highlights.map((h, i) => `第${i + 1}点：${h}`)
+      : ['很多人踩坑其实都是忽略了猫咪日常的小细节，今天一次讲透。']),
+    '',
+    '【36-45秒 互动引导】',
+    '你家主子中招了哪一条？评论区扣个数字，点个收藏下次照着做。',
+    '',
+    tags,
+  ].join('\n');
+}
+
+/** 提取今日头条 / 微头条短动态导语（观点前置 + 提问促评） */
+export function buildWeitoutiaoCopy(draft: Draft): string {
+  const title = (draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic || '养猫分享').trim();
+  const highlights = extractHighlights(draft.article, 3);
+  const lead = draft.summary?.trim() || '养猫这么久，踩过不少坑才总结出这几条真经验。';
+
+  return [
+    `【${title}】`,
+    lead,
+    '',
+    ...highlights.map((h) => `· ${h}`),
+    '',
+    '大家养猫平时都是怎么处理的？欢迎在评论区聊聊你的实操经验。',
+  ].join('\n');
+}
