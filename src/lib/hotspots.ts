@@ -193,3 +193,38 @@ export function buildWeeklySchedulePlan(
 
   return results;
 }
+
+const SERIES_EPISODE_ARCS: Array<{ suffix: string; tone: Tone }> = [
+  { suffix: '入门认知与必备准备清单', tone: 'science' },
+  { suffix: '新手最容易踩的 3 个高频误区', tone: 'science' },
+  { suffix: '真实养猫日常实操与细节拆解', tone: 'story' },
+  { suffix: '低成本进阶方案与避坑对比', tone: 'science' },
+  { suffix: '铲屎官真实翻车合集与搞笑复盘', tone: 'roast' },
+  { suffix: '异常信号居家排查与就医红线', tone: 'science' },
+  { suffix: '全系列一图自查总结与评论区答疑', tone: 'story' },
+];
+
+/** 一键策划 3–7 期专题连载并排入连续日期 */
+export function buildSeriesSchedulePlan(args: {
+  seriesTitle: string;
+  episodes: 3 | 5 | 7;
+  startDateIso: string;
+  platform: PlatformId;
+  toneMode?: 'auto' | Tone;
+}): Array<{ date: string; topic: string; tone: Tone; platform: PlatformId }> {
+  const cleanTitle = args.seriesTitle.trim() || '新手科学养猫专题';
+  const count = Math.max(3, Math.min(7, args.episodes));
+  const out: Array<{ date: string; topic: string; tone: Tone; platform: PlatformId }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const arc = SERIES_EPISODE_ARCS[i % SERIES_EPISODE_ARCS.length];
+    const tone: Tone = args.toneMode && args.toneMode !== 'auto' ? args.toneMode : arc.tone;
+    out.push({
+      date: addDaysIso(args.startDateIso, i),
+      topic: `【${cleanTitle} · 第${i + 1}期】${arc.suffix}`,
+      tone,
+      platform: args.platform,
+    });
+  }
+  return out;
+}

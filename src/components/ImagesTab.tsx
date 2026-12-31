@@ -7,10 +7,15 @@ import {
   LayoutTemplate,
   Loader2,
   Maximize2,
+  MessageSquareQuote,
+  Minimize2,
+  Palette,
   Plus,
   PlusCircle,
   RotateCcw,
   SlidersHorizontal,
+  SplitSquareHorizontal,
+  Sticker,
   Trash2,
   Type,
   Undo2,
@@ -20,11 +25,25 @@ import {
 import { DEFAULT_IMAGE_MODEL, TONE_META, WECHAT_THEMES } from '../constants';
 import { copyText, downloadImage } from '../lib/clipboard';
 import {
+  applyStickerOutlineDataUrl,
   composePhotoCardDataUrl,
+  compressImageDataUrl,
+  estimateDataUrlBytes,
+  extractCarouselSlides,
+  formatByteSize,
   OVERLAY_TEMPLATE_META,
+  renderCarouselSlideDataUrl,
   renderEditorialCoverDataUrl,
   type OverlayTemplate,
 } from '../lib/coverGenerator';
+import {
+  buildCoverAbVariants,
+  type CoverAbVariant,
+} from '../lib/coverAbTest';
+import {
+  extractEmotionStoryDeck,
+  renderEmotionStoryCardDataUrl,
+} from '../lib/emotionCardGenerator';
 import {
   inferGeminiAspectRatio,
   isGeminiNanoBananaModel,
@@ -53,11 +72,20 @@ const RATIO_OPTIONS: GeminiAspectRatio[] = [
   '9:16',
 ];
 
+const VISUAL_STYLE_PRESETS: { id: string; label: string; suffix: string }[] = [
+  { id: 'warm_film', label: '胶片暖橘风', suffix: 'warm Kodak Portra 400 film photography, soft amber sunlight, subtle film grain, cozy editorial aesthetic' },
+  { id: 'jp_magazine', label: '日系杂志极简', suffix: 'minimalist Japanese lifestyle magazine photography, airy cream backdrop, clean natural soft light, Kinfolk style' },
+  { id: 'watercolor', label: '手绘科普水彩', suffix: 'gentle editorial watercolor and gouache illustration, warm cream paper texture, clean charming cat linework' },
+  { id: 'candid_home', label: '家居真实实拍', suffix: 'authentic candid home smartphone photography, natural window daylight, realistic fur texture, relatable pet life' },
+];
+
 export function ImagesTab() {
   const platform = useStudioStore((s) => s.platform);
   const draft = useStudioStore((s) => s.draft);
   const theme = useStudioStore((s) => s.theme);
   const accountName = useStudioStore((s) => s.accountName);
+  const catProfiles = useStudioStore((s) => s.catProfiles);
+  const activeCatId = useStudioStore((s) => s.activeCatId);
   const api = useStudioStore((s) => s.api);
   const geminiImageOpts = useStudioStore((s) => s.geminiImageOpts);
   const referenceImages = useStudioStore((s) => s.referenceImages);
@@ -93,7 +121,10 @@ export function ImagesTab() {
   const [overlayTemplate, setOverlayTemplate] = useState<OverlayTemplate>('bottom_cinema');
   const [overlayTitle, setOverlayTitle] = useState('');
   const [overlayBadge, setOverlayBadge] = useState('');
+  const [overlayOwnerCaption, setOverlayOwnerCaption] = useState('');
   const [composingOverlay, setComposingOverlay] = useState(false);
+  const [abVariants, setAbVariants] = useState<CoverAbVariant[] | null>(null);
+  const [activeVisualStyle, setActiveVisualStyle] = useState<string>('');
 
   const spec = getPlatformSpec(platform);
   const activeImageModel = api.imageModel.trim() || DEFAULT_IMAGE_MODEL;
@@ -169,12 +200,30 @@ export function ImagesTab() {
     const activeTitle = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic;
     setOverlayTitle(activeTitle);
     setOverlayBadge(`${spec.shortName} · ${TONE_META[draft.tone]?.label ?? '养猫'}`);
+    setOverlayOwnerCaption('铲屎官画外音：表面一脸无辜，背地里心眼比谁都多');
     setOverlayIdx(idx);
+  };
+
+  const handleSelectOverlayTemplate = (tpl: OverlayTemplate) => {
+    setOverlayTemplate(tpl);
+    if (tpl === 'cat_os_bubble') {
+      const deck = extractEmotionStoryDeck({
+        title: draft.titles[draft.selectedTitleIdx] || draft.topic,
+        summary: draft.summary,
+        article: draft.article,
+        catProfile: activeCat,
+        count: 2,
+      });
+      const osCard = deck[1];
+      if (osCard?.catBubble) setOverlayTitle(osCard.catBubble);
+      if (osCard?.humanBubble) setOverlayOwnerCaption(`铲屎官吐槽：${osCard.humanBubble}`);
+      setOverlayBadge(activeCat ? `${activeCat.name}的内心 OS` : '小猫真实内心 OS');
+    }
   };
 
   const handleApplyOverlay = async (idx: number, sourceUrl: string, width: number, height: number) => {
     if (!overlayTitle.trim()) {
-      showToast('请输入要叠加的标题文字', true);
+      showToast('请输入要叠加的标题或内心OS文字', true);
       return;
     }
     setComposingOverlay(true);
@@ -184,6 +233,7 @@ export function ImagesTab() {
         sourceUrl,
         title: overlayTitle.trim(),
         badge: overlayBadge.trim(),
+        ownerCaption: overlayOwnerCaption.trim(),
         footer: accountName.trim() || undefined,
         template: overlayTemplate,
         accentColor: themeAccent === '#18181B' ? '#F08A3C' : themeAccent,
@@ -196,6 +246,28 @@ export function ImagesTab() {
       showToast(err instanceof Error ? err.message : '叠字成图失败', true);
     } finally {
       setComposingOverlay(false);
+    }
+  };
+
+  const handleToggleCoverAb = (ratio: GeminiAspectRatio, width: number, height: number) => {
+    if (abVariants) {
+      setAbVariants(null);
+      return;
+    }
+    try {
+      const variants = buildCoverAbVariants({
+        draft,
+        accountName,
+        theme,
+        aspectRatio: ratio,
+        width,
+        height,
+        platformName: spec.shortName,
+        catProfile: activeCat,
+      });
+      setAbVariants(variants);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'A/B 封面对比生成失败', true);
     }
   };
 
@@ -217,6 +289,146 @@ export function ImagesTab() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '封面图生成失败', true);
     }
+  };
+
+  const handleGenerateOfflineCarousel = () => {
+    if (imagePrompts.length === 0) return;
+    try {
+      const activeTitle = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic;
+      const slides = extractCarouselSlides({
+        title: activeTitle,
+        summary: draft.summary,
+        article: draft.article,
+        count: imagePrompts.length,
+      });
+      slides.forEach((slide, idx) => {
+        const slot = spec.imageSlots[idx] || spec.imageSlots[0];
+        const ratio = imagePrompts[idx]?.aspectRatio || slot?.aspectRatio || '3:4';
+        const w = imagePrompts[idx]?.width || slot?.width || 900;
+        const h = imagePrompts[idx]?.height || slot?.height || 1200;
+        const dataUrl = renderCarouselSlideDataUrl(slide, {
+          accountName,
+          theme,
+          aspectRatio: ratio,
+          width: w,
+          height: h,
+          platformName: spec.shortName,
+        });
+        setLocalImageForPrompt(idx, dataUrl);
+      });
+      showToast(`已离线生成全套 ${slides.length} 张「${spec.shortName}」轮播干货卡（0 积分消耗）`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '离线轮播卡生成失败', true);
+    }
+  };
+
+  const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
+
+  const handleGenerateEmotionStoryDeck = () => {
+    if (imagePrompts.length === 0) return;
+    try {
+      const activeTitle = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic;
+      const cards = extractEmotionStoryDeck({
+        title: activeTitle,
+        summary: draft.summary,
+        article: draft.article,
+        catProfile: activeCat,
+        count: imagePrompts.length,
+      });
+      cards.forEach((card, idx) => {
+        const slot = spec.imageSlots[idx] || spec.imageSlots[0];
+        const ratio = imagePrompts[idx]?.aspectRatio || slot?.aspectRatio || '3:4';
+        const w = imagePrompts[idx]?.width || slot?.width || 900;
+        const h = imagePrompts[idx]?.height || slot?.height || 1200;
+        const dataUrl = renderEmotionStoryCardDataUrl(card, {
+          accountName,
+          theme,
+          aspectRatio: ratio,
+          width: w,
+          height: h,
+          platformName: spec.shortName,
+        });
+        setLocalImageForPrompt(idx, dataUrl);
+      });
+      showToast(`已离线生成全套 ${cards.length} 张「人猫内心OS与治愈金句套卡」（0 积分消耗）`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '情绪故事套卡生成失败', true);
+    }
+  };
+
+  const handleGenerateSingleEmotionCard = (
+    idx: number,
+    ratio: GeminiAspectRatio,
+    width: number,
+    height: number,
+  ) => {
+    try {
+      const activeTitle = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || draft.topic;
+      const cards = extractEmotionStoryDeck({
+        title: activeTitle,
+        summary: draft.summary,
+        article: draft.article,
+        catProfile: activeCat,
+        count: Math.max(3, imagePrompts.length),
+      });
+      const targetCard = cards[idx] || cards[1] || cards[0];
+      const dataUrl = renderEmotionStoryCardDataUrl(targetCard, {
+        accountName,
+        theme,
+        aspectRatio: ratio,
+        width,
+        height,
+        platformName: spec.shortName,
+      });
+      const kindLabel =
+        targetCard.kind === 'dialogue_os'
+          ? '人猫双气泡内心OS卡'
+          : targetCard.kind === 'healing_quote'
+            ? '猫宠治愈金句签'
+            : '情绪反差封面卡';
+      setLocalImageForPrompt(idx, dataUrl, `已离线生成 ${width}×${height}「${kindLabel}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '人猫金句卡生成失败', true);
+    }
+  };
+
+  const handleApplyStickerOutline = async (idx: number, sourceUrl: string) => {
+    try {
+      const outlined = await applyStickerOutlineDataUrl(sourceUrl, {
+        borderPx: 14,
+        label: spec.id.includes('sticker') ? accountName.trim() : undefined,
+      });
+      applyImageOverlay(idx, outlined);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '贴纸描边处理失败', true);
+    }
+  };
+
+  const handleCompressImage = async (idx: number, sourceUrl: string) => {
+    try {
+      const beforeBytes = estimateDataUrlBytes(sourceUrl);
+      const compressed = await compressImageDataUrl(sourceUrl, { maxEdge: 1440, quality: 0.85 });
+      const afterBytes = estimateDataUrlBytes(compressed);
+      applyImageOverlay(idx, compressed);
+      showToast(`配图已瘦身：${formatByteSize(beforeBytes)} → ${formatByteSize(afterBytes)}（可还原原图）`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '图片压缩失败', true);
+    }
+  };
+
+  const handleApplyVisualStyle = (presetId: string) => {
+    const preset = VISUAL_STYLE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setActiveVisualStyle(preset.id);
+    imagePrompts.forEach((p, idx) => {
+      let cleaned = p.text;
+      for (const item of VISUAL_STYLE_PRESETS) {
+        cleaned = cleaned.replace(`, ${item.suffix}`, '').replace(item.suffix, '');
+      }
+      cleaned = cleaned.trim().replace(/,\s*$/, '');
+      updateImagePrompt(idx, `${cleaned}, ${preset.suffix}`);
+    });
+    showToast(`已将全篇 ${imagePrompts.length} 组提示词统一锁定为「${preset.label}」`);
   };
 
   return (
@@ -368,6 +580,24 @@ export function ImagesTab() {
                 <span>下载全部</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleGenerateEmotionStoryDeck}
+              title="0 积分消耗，离线生成封面反差钩子 + 人猫内心OS双气泡 + 治愈金句互动尾卡"
+              className="studio-focus micro-press whitespace-nowrap glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-emerald-200 hover:text-white"
+            >
+              <MessageSquareQuote className="w-3 h-3 shrink-0 text-emerald-400" strokeWidth={1.75} />
+              <span>情绪故事套卡 ({imagePrompts.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleGenerateOfflineCarousel}
+              title="0 积分消耗，离线批量生成整套轮播干货卡"
+              className="studio-focus micro-press whitespace-nowrap glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-[#FAD0AA] hover:text-white"
+            >
+              <LayoutTemplate className="w-3 h-3 shrink-0 text-[#F08A3C]" strokeWidth={1.75} />
+              <span>离线轮播卡 ({imagePrompts.length})</span>
+            </button>
             {missingImageCount > 0 && (
               <button
                 type="button"
@@ -397,6 +627,28 @@ export function ImagesTab() {
               </span>
               <span className="font-mono text-zinc-500">({slot.aspectRatio})</span>
             </span>
+          ))}
+        </div>
+
+        {/* 统一视觉画风预设（一键锁定全篇画风与色调一致） */}
+        <div className="pt-2 hairline-t flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400 mr-1">
+            <Palette className="w-3 h-3 text-[#F08A3C]" strokeWidth={1.75} />
+            <span>统一画风：</span>
+          </span>
+          {VISUAL_STYLE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => handleApplyVisualStyle(preset.id)}
+              className={`studio-focus micro-press px-2.5 py-0.5 rounded-lg text-[11px] border transition-colors whitespace-nowrap ${
+                activeVisualStyle === preset.id
+                  ? 'accent-chip-active font-medium'
+                  : 'glass-subcard text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              {preset.label}
+            </button>
           ))}
         </div>
       </div>
@@ -625,11 +877,18 @@ export function ImagesTab() {
 
               {!loading && item.imageUrl && (
                 <div className="space-y-2.5">
-                  <img
-                    src={item.imageUrl}
-                    alt={item.label}
-                    className="w-full h-40 object-cover rounded-xl border border-white/15 bg-black/30"
-                  />
+                  <div className="relative">
+                    <img
+                      src={item.imageUrl}
+                      alt={item.label}
+                      className="w-full h-40 object-cover rounded-xl border border-white/15 bg-black/30"
+                    />
+                    {item.imageUrl.startsWith('data:') && (
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/70 backdrop-blur-sm border border-white/15 font-mono text-[10px] text-zinc-200 tabular-nums">
+                        {formatByteSize(estimateDataUrlBytes(item.imageUrl))}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -652,6 +911,26 @@ export function ImagesTab() {
                       <Type className="w-3.5 h-3.5 shrink-0 text-[#F08A3C]" strokeWidth={1.75} />
                       <span>叠字成图</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleApplyStickerOutline(idx, item.originalImageUrl || item.imageUrl!)}
+                      title="一键加贴纸白边描边与柔光阴影（支持还原原图）"
+                      className="studio-focus micro-press glass-btn inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-zinc-200 hover:text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      <Sticker className="w-3.5 h-3.5 shrink-0 text-emerald-300" strokeWidth={1.75} />
+                      <span>贴纸描边</span>
+                    </button>
+                    {item.imageUrl.startsWith('data:') && estimateDataUrlBytes(item.imageUrl) > 120 * 1024 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCompressImage(idx, item.imageUrl!)}
+                        title="智能压缩图片体积以适配公众号/小红书上传限制（支持还原原图）"
+                        className="studio-focus micro-press glass-btn inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-sky-300 hover:text-white text-xs font-medium whitespace-nowrap"
+                      >
+                        <Minimize2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>瘦身压缩</span>
+                      </button>
+                    )}
                     {item.originalImageUrl && (
                       <button
                         type="button"
@@ -699,7 +978,7 @@ export function ImagesTab() {
                           <button
                             key={tpl}
                             type="button"
-                            onClick={() => setOverlayTemplate(tpl)}
+                            onClick={() => handleSelectOverlayTemplate(tpl)}
                             className={`studio-focus micro-press px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
                               overlayTemplate === tpl
                                 ? 'accent-chip-active'
@@ -716,9 +995,24 @@ export function ImagesTab() {
                         aria-label="叠字大标题"
                         value={overlayTitle}
                         onChange={(e) => setOverlayTitle(e.target.value)}
-                        placeholder="输入封面/卡片大字标题…"
+                        placeholder={
+                          overlayTemplate === 'cat_os_bubble'
+                            ? '输入头顶小猫内心 OS 台词…'
+                            : '输入封面/卡片大字标题…'
+                        }
                         className="studio-focus glass-input w-full px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
                       />
+
+                      {overlayTemplate === 'cat_os_bubble' && (
+                        <input
+                          type="text"
+                          aria-label="底部铲屎官画外音字幕"
+                          value={overlayOwnerCaption}
+                          onChange={(e) => setOverlayOwnerCaption(e.target.value)}
+                          placeholder="底部铲屎官吐槽字幕（如：表面无辜，背地里心眼贼多）…"
+                          className="studio-focus glass-input w-full px-3 py-1.5 rounded-lg text-xs text-amber-100 placeholder:text-zinc-500"
+                        />
+                      )}
 
                       <div className="flex gap-2">
                         <input
@@ -834,6 +1128,28 @@ export function ImagesTab() {
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  {idx === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleCoverAb(ratio, curWidth, curHeight)}
+                      className={`studio-focus micro-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                        abVariants
+                          ? 'accent-chip-active font-medium'
+                          : 'glass-btn text-[#FAD0AA] hover:text-white'
+                      }`}
+                    >
+                      <SplitSquareHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>{abVariants ? '收起A/B' : '首图A/B'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateSingleEmotionCard(idx, ratio, curWidth, curHeight)}
+                    className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-emerald-200 hover:text-white"
+                  >
+                    <MessageSquareQuote className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.75} />
+                    <span>{idx === 1 ? '人猫OS卡' : idx >= 2 ? '金句签' : '情绪封面'}</span>
+                  </button>
                   {canOfflineCard && (
                     <button
                       type="button"
@@ -855,6 +1171,61 @@ export function ImagesTab() {
                   </button>
                 </div>
               </div>
+
+              {/* F08：首图 A/B 双版本视觉对比与点击率可读性预检 */}
+              {idx === 0 && abVariants && (
+                <div className="p-3 rounded-xl bg-black/30 border border-white/[0.08] space-y-2.5 panel-enter">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-zinc-200">首图 A/B 视觉对比与可读性预检</span>
+                    <button
+                      type="button"
+                      onClick={() => setAbVariants(null)}
+                      className="studio-focus text-[11px] text-zinc-400 hover:text-white"
+                    >
+                      关闭对比
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {abVariants.map((v) => (
+                      <div
+                        key={v.id}
+                        className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.08] space-y-2 flex flex-col justify-between"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-1 text-[11px]">
+                            <span className="font-medium text-zinc-100">{v.label}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                                v.readability.score >= 85
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-[#F08A3C]/18 text-[#FAD0AA]'
+                              }`}
+                            >
+                              {v.readability.score}分 · {v.readability.grade}
+                            </span>
+                          </div>
+                          <img
+                            src={v.dataUrl}
+                            alt={v.label}
+                            className="w-full h-28 object-cover rounded-lg border border-white/10 bg-black/25"
+                          />
+                          <p className="text-[10px] text-zinc-400 leading-snug">{v.readability.tip}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocalImageForPrompt(0, v.dataUrl, `已选用「${v.label}」作为首图`);
+                            setAbVariants(null);
+                          }}
+                          className="studio-focus micro-press glass-cta-primary w-full py-1.5 rounded-lg text-[11px] font-medium"
+                        >
+                          选用此版作为首图
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}

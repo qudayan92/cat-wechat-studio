@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { PreviewStage } from './components/PreviewStage';
+import { ShortcutModal } from './components/ShortcutModal';
 import { Sidebar } from './components/Sidebar';
 import { SubPanel } from './components/SubPanel';
 import { Toast } from './components/Toast';
@@ -39,6 +40,7 @@ export function App() {
   });
 
   const [draggingHandle, setDraggingHandle] = useState<'sidebar' | 'split' | null>(null);
+  const [shortcutOpen, setShortcutOpen] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
   const updateLayout = useCallback((updater: (prev: LayoutPrefs) => LayoutPrefs) => {
@@ -63,9 +65,23 @@ export function App() {
     return () => window.removeEventListener('studio:reset-layout', onResetLayout);
   }, [updateLayout]);
 
-  // 全局快捷键：Ctrl/⌘+Enter 生成推文，Ctrl/⌘+Shift+C 复制公众号富文本
+  // 全局快捷键：Ctrl/⌘+Enter 生成推文，Ctrl/⌘+Shift+C 复制内容，? 打开快捷键速查
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?' && !inEditable) {
+        e.preventDefault();
+        setShortcutOpen((v) => !v);
+        return;
+      }
+
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       if (e.key === 'Enter' && !e.shiftKey) {
@@ -220,6 +236,7 @@ export function App() {
       </main>
 
       <HistoryDrawer />
+      <ShortcutModal open={shortcutOpen} onClose={() => setShortcutOpen(false)} />
       <Toast />
     </div>
   );

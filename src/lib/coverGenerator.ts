@@ -82,6 +82,24 @@ const COVER_PALETTES: Record<
     chipBg: 'rgba(15, 110, 82, 0.12)',
     border: 'rgba(15, 110, 82, 0.22)',
   },
+  apricot: {
+    bgTop: '#FDF9F3',
+    bgBottom: '#F5E8D7',
+    accent: '#B86B35',
+    text: '#332922',
+    muted: '#7D6A5B',
+    chipBg: 'rgba(184, 107, 53, 0.13)',
+    border: 'rgba(184, 107, 53, 0.22)',
+  },
+  radio: {
+    bgTop: '#F4F7FA',
+    bgBottom: '#E2EBF3',
+    accent: '#3E5C76',
+    text: '#1D2833',
+    muted: '#5A6C7E',
+    chipBg: 'rgba(62, 92, 118, 0.13)',
+    border: 'rgba(62, 92, 118, 0.22)',
+  },
 };
 
 /** 将中英文标题按视觉宽度折行（纯函数，便于单测） */
@@ -249,18 +267,21 @@ export function renderEditorialCoverDataUrl(opts: CoverCardOptions): string {
   return canvas.toDataURL('image/png');
 }
 
-export type OverlayTemplate = 'bottom_cinema' | 'top_magazine' | 'center_glass';
+export type OverlayTemplate = 'bottom_cinema' | 'top_magazine' | 'center_glass' | 'cat_os_bubble';
 
 export const OVERLAY_TEMPLATE_META: Record<OverlayTemplate, { label: string; desc: string }> = {
   bottom_cinema: { label: '底部暗角大字', desc: '小红书/抖音高点击电影感底部渐变' },
   top_magazine: { label: '顶部杂志报头', desc: '完整保留下半部猫咪主体画面' },
   center_glass: { label: '居中金句浮卡', desc: '高级毛玻璃卡片，适合兴趣卡与贴图' },
+  cat_os_bubble: { label: '猫片OS双气泡', desc: '实拍猫片头顶小猫内心OS气泡 + 底部铲屎官吐槽字幕' },
 };
 
 export interface PhotoOverlayOptions {
   sourceUrl: string;
   title: string;
   badge?: string;
+  /** 仅 cat_os_bubble 模式可选：底部铲屎官画外音吐槽字幕 */
+  ownerCaption?: string;
   footer?: string;
   template: OverlayTemplate;
   accentColor?: string;
@@ -402,6 +423,79 @@ export async function composePhotoCardDataUrl(opts: PhotoOverlayOptions): Promis
       ctx.textBaseline = 'middle';
       ctx.fillText(footerText, width - padX - fw + 12, height - fh / 2 - 22);
     }
+  } else if (opts.template === 'cat_os_bubble') {
+    // F07：实拍猫片「头顶小猫内心 OS 对话气泡 + 底部铲屎官画外音吐槽字幕」
+    const bubblePadX = Math.round(width * 0.05);
+    const bubbleW = width - padX * 2;
+    const osFont = Math.max(20, Math.min(44, Math.round(Math.min(width, height) * 0.044)));
+    const osLineH = Math.round(osFont * 1.42);
+    const osLines = wrapCoverLines(opts.title, Math.max(11, Math.floor((bubbleW - bubblePadX * 2) / (osFont * 1.02))), 3);
+    const tagH = Math.round(osFont * 1.25);
+    const bubbleH = tagH + osLines.length * osLineH + 34;
+    const bubbleX = padX;
+    const bubbleY = Math.round(height * 0.055);
+
+    // 暖奶油毛玻璃对话框主体 + 指向画面中央猫咪的小尾巴
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = 'rgba(255, 250, 244, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(bubbleX, bubbleY, bubbleW, bubbleH, 22);
+    ctx.fill();
+
+    // 气泡底部三角小尾巴
+    const tailCenterX = Math.round(width * 0.48);
+    ctx.beginPath();
+    ctx.moveTo(tailCenterX - 14, bubbleY + bubbleH - 1);
+    ctx.lineTo(tailCenterX + 14, bubbleY + bubbleH - 1);
+    ctx.lineTo(tailCenterX - 2, bubbleY + bubbleH + 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(bubbleX, bubbleY, bubbleW, bubbleH, 22);
+    ctx.stroke();
+
+    // 气泡顶部角色胶囊
+    const roleLabel = badgeText || '小猫真实内心 OS';
+    const roleFont = Math.max(13, Math.round(osFont * 0.56));
+    ctx.font = `700 ${roleFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.fillStyle = accent;
+    ctx.textBaseline = 'top';
+    ctx.fillText(roleLabel, bubbleX + bubblePadX, bubbleY + 14, bubbleW - bubblePadX * 2);
+
+    // 小猫内心 OS 正文
+    ctx.fillStyle = '#1C1613';
+    ctx.font = `700 ${osFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    osLines.forEach((line, idx) => {
+      ctx.fillText(line, bubbleX + bubblePadX, bubbleY + 18 + tagH + idx * osLineH, bubbleW - bubblePadX * 2);
+    });
+
+    // 底部电影感铲屎官画外音吐槽字幕条
+    const ownerText = (opts.ownerCaption || '').trim() || '铲屎官画外音：表面一脸无辜，背地里心眼比谁都多';
+    const grad = ctx.createLinearGradient(0, height * 0.72, 0, height);
+    grad.addColorStop(0, 'rgba(10, 11, 16, 0)');
+    grad.addColorStop(1, 'rgba(10, 11, 16, 0.86)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, height * 0.72, width, height * 0.28);
+
+    const subFont = Math.max(16, Math.round(osFont * 0.72));
+    const subLines = wrapCoverLines(ownerText, Math.max(14, Math.floor(maxTextWidth / (subFont * 1.02))), 2);
+    const subStartY = height - Math.round(height * 0.055) - subLines.length * Math.round(subFont * 1.4);
+    ctx.fillStyle = '#FFF6EC';
+    ctx.font = `600 ${subFont}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,0.65)';
+    ctx.shadowBlur = 8;
+    subLines.forEach((line, idx) => {
+      ctx.fillText(line, width / 2, subStartY + idx * Math.round(subFont * 1.4), maxTextWidth);
+    });
+    ctx.shadowBlur = 0;
+    ctx.textAlign = 'left';
   } else {
     // center_glass：居中高级毛玻璃浮卡
     const cardPadX = Math.round(width * 0.06);
@@ -451,4 +545,283 @@ export async function composePhotoCardDataUrl(opts: PhotoOverlayOptions): Promis
   }
 
   return canvas.toDataURL('image/png');
+}
+
+export interface CarouselSlide {
+  index: number;
+  total: number;
+  heading: string;
+  bullets: string[];
+}
+
+/** 从当前草稿自动提取 3–6 张轮播干货卡内容结构（纯函数） */
+export function extractCarouselSlides(args: {
+  title: string;
+  summary?: string;
+  article: string;
+  count?: number;
+}): CarouselSlide[] {
+  const total = Math.max(2, Math.min(6, args.count || 3));
+  const cleanLine = (s: string) =>
+    s
+      .replace(/^#+\s*/, '')
+      .replace(/^[-*•]\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/!\[.*?\]\(.*?\)/g, '')
+      .trim();
+
+  const lines = (args.article || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean);
+  const sections: { heading: string; bullets: string[] }[] = [];
+  let cur: { heading: string; bullets: string[] } | null = null;
+
+  for (const line of lines) {
+    if (/^##\s+/.test(line)) {
+      if (cur) sections.push(cur);
+      cur = { heading: cleanLine(line), bullets: [] };
+    } else if (!/^!\[/.test(line) && line !== '---') {
+      const cleaned = cleanLine(line);
+      if (!cleaned) continue;
+      if (!cur) cur = { heading: '核心要点', bullets: [] };
+      if (cur.bullets.length < 4) {
+        cur.bullets.push(cleaned.length > 52 ? `${cleaned.slice(0, 52)}…` : cleaned);
+      }
+    }
+  }
+  if (cur) sections.push(cur);
+
+  const slides: CarouselSlide[] = [
+    {
+      index: 1,
+      total,
+      heading: args.title.trim() || '养猫实操干货卡',
+      bullets: [args.summary?.trim() || '右滑查看完整避坑要点，建议先点赞收藏。'],
+    },
+  ];
+
+  for (let i = 1; i < total; i++) {
+    const sec = sections[i - 1];
+    slides.push({
+      index: i + 1,
+      total,
+      heading: sec?.heading || `核心要点 0${i}`,
+      bullets:
+        sec && sec.bullets.length > 0
+          ? sec.bullets
+          : ['观察日常进食、饮水与猫砂团变化', '环境与饮食调整预留 7 天过渡期', '异常持续超过 24 小时及时就医'],
+    });
+  }
+  return slides;
+}
+
+/** 离线 Canvas 渲染单张杂志风轮播干货卡（支持 3:4 / 9:16 等平台尺寸） */
+export function renderCarouselSlideDataUrl(
+  slide: CarouselSlide,
+  opts: {
+    accountName: string;
+    theme: ThemeKey;
+    aspectRatio?: GeminiAspectRatio;
+    width?: number;
+    height?: number;
+    platformName?: string;
+  },
+): string {
+  const { width, height } = resolveCoverCanvasDimensions(opts.aspectRatio || '3:4', opts.width, opts.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('当前浏览器不支持 Canvas 渲染');
+
+  const palette = COVER_PALETTES[opts.theme] ?? COVER_PALETTES.warm;
+  const grad = ctx.createLinearGradient(0, 0, width, height);
+  grad.addColorStop(0, palette.bgTop);
+  grad.addColorStop(1, palette.bgBottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+
+  const pad = Math.round(width * 0.08);
+  const innerW = width - pad * 2;
+  const fontStack = '"PingFang SC", "Microsoft YaHei", sans-serif';
+
+  // 顶部账号与页码
+  ctx.fillStyle = palette.accent;
+  ctx.font = `600 ${Math.max(18, Math.round(width * 0.024))}px ${fontStack}`;
+  ctx.textBaseline = 'top';
+  ctx.fillText(`${opts.platformName || '猫宠干货卡'} · ${opts.accountName || '猫宠创作台'}`, pad, pad);
+
+  const pageTag = `${String(slide.index).padStart(2, '0')} / ${String(slide.total).padStart(2, '0')}`;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = palette.muted;
+  ctx.fillText(pageTag, width - pad, pad);
+  ctx.textAlign = 'left';
+
+  // 分隔细线
+  ctx.fillStyle = palette.border;
+  ctx.fillRect(pad, pad + 38, innerW, 2);
+
+  // 卡片主标题
+  const titleSize = Math.max(30, Math.round(width * 0.052));
+  ctx.fillStyle = palette.text;
+  ctx.font = `700 ${titleSize}px ${fontStack}`;
+  const titleLines = wrapCoverLines(slide.heading, 12, 3);
+  let cursorY = pad + 68;
+  for (const line of titleLines) {
+    ctx.fillText(line, pad, cursorY);
+    cursorY += Math.round(titleSize * 1.38);
+  }
+  cursorY += 24;
+
+  // 要点卡片列表
+  const itemFontSize = Math.max(20, Math.round(width * 0.03));
+  ctx.font = `400 ${itemFontSize}px ${fontStack}`;
+  for (let i = 0; i < slide.bullets.length; i++) {
+    const bLines = wrapCoverLines(slide.bullets[i], 18, 3);
+    const boxH = bLines.length * Math.round(itemFontSize * 1.48) + 34;
+    if (cursorY + boxH > height - pad - 48) break;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    ctx.beginPath();
+    ctx.roundRect(pad, cursorY, innerW, boxH, 18);
+    ctx.fill();
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = palette.accent;
+    ctx.fillRect(pad + 16, cursorY + 18, 5, boxH - 36);
+
+    ctx.fillStyle = palette.text;
+    let ly = cursorY + 17;
+    for (const bl of bLines) {
+      ctx.fillText(bl, pad + 34, ly);
+      ly += Math.round(itemFontSize * 1.48);
+    }
+    cursorY += boxH + 18;
+  }
+
+  // 底部滑屏提示
+  ctx.fillStyle = palette.muted;
+  ctx.font = `500 ${Math.max(16, Math.round(width * 0.022))}px ${fontStack}`;
+  ctx.fillText(
+    slide.index < slide.total ? '左滑查看下一张要点 →' : '点赞收藏防走丢 · 评论区晒你家主子',
+    pad,
+    height - pad - 24,
+  );
+
+  return canvas.toDataURL('image/png');
+}
+
+/** 为透明背景猫咪图自动添加贴纸白色描边 + 柔光投影 + 可选短标签（PNG Data URL） */
+export async function applyStickerOutlineDataUrl(
+  imageUrl: string,
+  opts: { borderPx?: number; label?: string } = {},
+): Promise<string> {
+  const img = await loadImageElement(imageUrl);
+  const border = Math.max(6, Math.min(28, opts.borderPx ?? 14));
+  const pad = border * 2 + 20;
+  const width = (img.naturalWidth || 720) + pad * 2;
+  const height = (img.naturalHeight || 720) + pad * 2 + (opts.label?.trim() ? 48 : 0);
+
+  // 先生成纯白色剪影用于多角度描边
+  const silCanvas = document.createElement('canvas');
+  silCanvas.width = img.naturalWidth || 720;
+  silCanvas.height = img.naturalHeight || 720;
+  const sctx = silCanvas.getContext('2d');
+  if (!sctx) throw new Error('当前浏览器不支持 Canvas 描边处理');
+  sctx.drawImage(img, 0, 0, silCanvas.width, silCanvas.height);
+  sctx.globalCompositeOperation = 'source-in';
+  sctx.fillStyle = '#FFFFFF';
+  sctx.fillRect(0, 0, silCanvas.width, silCanvas.height);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法初始化贴纸画布');
+
+  const steps = 16;
+  ctx.save();
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.24)';
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 8;
+  for (let i = 0; i < steps; i++) {
+    const angle = (Math.PI * 2 * i) / steps;
+    const dx = Math.cos(angle) * border;
+    const dy = Math.sin(angle) * border;
+    ctx.drawImage(silCanvas, pad + dx, pad + dy);
+  }
+  ctx.restore();
+
+  // 叠加清晰的原始主体
+  ctx.drawImage(img, pad, pad);
+
+  // 可选底部贴纸胶囊标签
+  const label = (opts.label || '').trim();
+  if (label) {
+    const fontSize = Math.max(20, Math.round(width * 0.036));
+    ctx.font = `700 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const tw = ctx.measureText(label).width;
+    const pillW = Math.min(width - 48, tw + 44);
+    const pillH = fontSize + 22;
+    const px = Math.round((width - pillW) / 2);
+    const py = height - pillH - 18;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.roundRect(px, py, pillW, pillH, pillH / 2);
+    ctx.fill();
+    ctx.strokeStyle = '#F08A3C';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#18181B';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, width / 2, py + pillH / 2, pillW - 24);
+  }
+
+  return canvas.toDataURL('image/png');
+}
+
+/** 估算 Data URL 图片的字节大小（纯函数） */
+export function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx < 0) return 0;
+  const b64 = dataUrl.slice(commaIdx + 1);
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+/** 格式化图片字节体积为易读字符串 */
+export function formatByteSize(bytes: number): string {
+  if (bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** 智能瘦身压缩图片（限制最长边并转为高质量 JPEG，大幅缩小公众号/小红书上传体积） */
+export async function compressImageDataUrl(
+  imageUrl: string,
+  opts: { maxEdge?: number; quality?: number } = {},
+): Promise<string> {
+  const img = await loadImageElement(imageUrl);
+  const maxEdge = opts.maxEdge ?? 1440;
+  const quality = opts.quality ?? 0.85;
+  let w = img.naturalWidth || 1080;
+  let h = img.naturalHeight || 1080;
+  if (Math.max(w, h) > maxEdge) {
+    const scale = maxEdge / Math.max(w, h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('当前浏览器不支持 Canvas 图片压缩');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', quality);
 }

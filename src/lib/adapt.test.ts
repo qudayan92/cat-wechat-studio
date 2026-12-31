@@ -55,4 +55,18 @@ describe('multi-platform one-click draft adaptation & batch insert', () => {
     expect(useStudioStore.getState().draft.article).toContain('cat-img://0');
     expect(useStudioStore.getState().draft.article).toContain('cat-img://1');
   });
+
+  it('batch-adapts current draft into multiple platforms into history without overwriting active draft', () => {
+    useStudioStore.getState().setPlatform('wechat');
+    const masterId = useStudioStore.getState().draft.id;
+    const count = useStudioStore.getState().batchAdaptDraftToPlatforms(['xiaohongshu', 'zhihu', 'weitoutiao']);
+    expect(count).toBe(3);
+
+    const state = useStudioStore.getState();
+    expect(state.draft.id).toBe(masterId);
+    expect(state.historyDrawerOpen).toBe(true);
+    expect(state.history.some((h) => h.platform === 'xiaohongshu')).toBe(true);
+    expect(state.history.some((h) => h.platform === 'zhihu')).toBe(true);
+    expect(state.history.some((h) => h.platform === 'weitoutiao')).toBe(true);
+  });
 });

@@ -1,4 +1,5 @@
 import { TONE_META } from '../constants';
+import { getNarrativeArcMeta } from './narrativeArcs';
 import { getPlatformSpec, type PlatformSpec } from './platforms';
 import type { DraftContent, GenerateParams, ImagePrompt, Tone } from '../types';
 
@@ -51,7 +52,7 @@ const BUILDERS: Record<Tone, (c: Ctx) => ToneTemplate> = {
     sections: [
       `如果你问我，养猫之后生活最大的变化是什么？\n\n不是手机相册里多了几万张糊掉的猫片，也不是衣服上永远粘不干净的猫毛，而是在无数个快要撑不住的瞬间，突然想起「${topic}」那个画面，心里就又软了下来。`,
       `## 01｜那个差点被我忽略的瞬间\n\n前阵子工作和生活连轴转，整个人像一根绷紧的橡皮筋。那天晚上回到家，屋里黑漆漆的，我连灯都懒得开，直接坐在玄关发呆。\n\n就在我低头换鞋的时候，黑暗里传来一阵极轻的脚步声。它没有像平时那样喵喵叫着讨零食，只是默默走过来，把毛茸茸的脑袋抵在我的膝盖上，喉咙里发出小小的呼噜声。\n\n> 人类总以为是自己在收留一只猫，其实在很多孤立无援的时刻，是猫在一次次把我们从坏情绪里打捞起来。`,
-      `## 02｜关于「${topic}」的双向奔赴\n\n顺着**${angle}**去回看我们相处的日子，我才发现小猫的爱意从来都是具象的：\n- **它不懂什么是KPI和房贷**，它只知道你回家了，它的世界就完整了。\n- **它不会说安慰人的漂亮话**，但它会在你掉眼泪时，笨拙地伸出爪子拍拍你的手背。\n- **它把短短十几年的生命**，全部用来等待门锁转动的那一声轻响。`,
+      `## 02｜藏在「${topic}」里的笨拙偏爱\n\n顺着**${angle}**去回看我们相处的日子，我才发现小猫的爱意从来都是具象的：\n- **它不懂什么是KPI和房贷**，它只知道你回家了，它的世界就完整了。\n- **它不会说安慰人的漂亮话**，但它会在你掉眼泪时，笨拙地伸出爪子拍拍你的手背。\n- **它把短短十几年的生命**，全部用来等待门锁转动的那一声轻响。`,
       `## 03｜请珍惜那个满眼都是你的小家伙\n\n我们总有朋友、有工作、有远方；而对小猫来说，整个世界就是这几十平米的房间，和房间里的你。\n\n如果你今天也感到疲惫，不妨放下手机，认真地抱一抱身边的小家伙，听听它平稳的呼噜声。那些被生活磨平的棱角，终究会在毛茸茸的温暖里重新长出温柔。\n\n**今日互动**：你家猫咪做过最让你心软的一件事是什么？在评论区写下你们的故事吧，今晚我一条条看。`,
     ],
     prompts: [
@@ -169,29 +170,121 @@ function buildSocialOrCardArticle(
     .join('\n\n');
 }
 
+export interface ParsedEmotionAngle {
+  label: string;
+  hook: string;
+  psychology: string;
+  commentPrompt: string;
+  isStructured: boolean;
+}
+
+/** 解析来自「一鱼三吃」的结构化情绪切入指令，避免原始标签硬拼接进正文 */
+export function parseStructuredAngle(rawAngle: string): ParsedEmotionAngle {
+  const text = rawAngle.trim();
+  const labelMatch = text.match(/^【([^】]+)】/);
+  const hookMatch = text.match(/开篇[^：:]*[：:]「([^」]+)」/);
+  const psychMatch = text.match(/(?:心理共鸣点|核心槽点|实用价值)[：:]([^；;]+)/);
+  const commentMatch = text.match(/(?:文末互动问句|评论区互动|文末互动)[：:]「([^」]+)」/);
+  if (hookMatch || commentMatch) {
+    return {
+      label: labelMatch?.[1] || '真实养猫视角',
+      hook: hookMatch?.[1]?.trim() || '',
+      psychology: psychMatch?.[1]?.trim() || '',
+      commentPrompt: commentMatch?.[1]?.trim() || '',
+      isStructured: true,
+    };
+  }
+  return {
+    label: text,
+    hook: '',
+    psychology: '',
+    commentPrompt: '',
+    isStructured: false,
+  };
+}
+
 /** 零密钥本地引擎：按所选平台与参数即时生成完整内容全案 */
 export function generateZeroKeyDraft(params: GenerateParams): DraftContent {
   const { tone, wordCount } = params;
   const spec = getPlatformSpec(params.platform);
   const topic = params.topic.trim() || '科学养猫日常避坑';
-  const angle = params.angle.trim() || TONE_META[tone].defaultAngle;
+  const rawAngle = params.angle.trim() || TONE_META[tone].defaultAngle;
+  const parsedAngle = parseStructuredAngle(rawAngle);
+  const angle = parsedAngle.isStructured ? parsedAngle.label : rawAngle;
   const short = shortenTopic(topic, spec.titleMaxLen <= 22 ? 12 : 18);
   const tpl = BUILDERS[tone]({ topic, angle, short });
   const imagePrompts = adaptImagePrompts(tpl.prompts, spec);
   const cat = params.catProfile;
+  const coCats = (params.coCats || []).filter((c) => c.id !== cat?.id);
+  const arcMeta = getNarrativeArcMeta(params.narrativeArc);
+  const ad = params.sponsoredBrief;
+  const multiCatBlock =
+    cat && coCats.length > 0
+      ? `> **多猫家庭现场对手戏**：家里不止有${cat.breed}「${cat.name}」（${cat.personality}），还有同屋搭档${coCats
+          .map((c) => `${c.age}${c.breed}「${c.name}」（${c.personality}）`)
+          .join('与')}。每次碰到「${short}」这种场面，两只小家伙一个在前面试探整活、一个在旁边歪头围观争宠，戏剧张力直接拉满。`
+      : '';
+  if (cat && coCats.length > 0 && imagePrompts[0] && coCats[0]?.visualPrompt) {
+    imagePrompts[0] = {
+      ...imagePrompts[0],
+      text: `${imagePrompts[0].text}, interacting together with ${coCats[0].visualPrompt} in the same cozy frame`,
+    };
+  }
+  const sponsorBlock =
+    ad?.enabled && ad.brand.trim()
+      ? `\n\n> **近期自用体验补充**：后台不少朋友问到日常搭配，我最近给主子换着吃的是「${ad.brand.trim()}」，主要看中它「${ad.sellingPoints.trim() || '配方干净透明、适口性稳'}」，用下来确实省心不少。${ad.cta?.trim() ? `（${ad.cta.trim()}）` : ''}`
+      : '';
   const summaryWithCat = cat
-    ? `结合我家${cat.age}${cat.breed}「${cat.name}」的真实经历：${tpl.summary}`
+    ? `结合我家${cat.age}${cat.breed}「${cat.name}」${coCats.length > 0 ? `与搭档「${coCats.map((c) => c.name).join('、')}」` : ''}的真实经历：${tpl.summary}`
     : tpl.summary;
 
   if (spec.category !== 'article') {
     const titles = tpl.titles.map((t) => clampTitle(t, spec.titleMaxLen));
-    const article = buildSocialOrCardArticle(spec, topic, angle, short, summaryWithCat);
+    let article = `${buildSocialOrCardArticle(spec, topic, angle, short, summaryWithCat)}${sponsorBlock}`;
+    if (multiCatBlock) {
+      article = `${multiCatBlock}\n\n${article}`;
+    }
+    if (arcMeta.id !== 'default') {
+      const opening = arcMeta.zeroKeyOpeningPrefix(short);
+      if (opening) article = `${opening}\n\n${article}`;
+    }
+    if (parsedAngle.isStructured) {
+      const parts: string[] = [];
+      if (parsedAngle.hook) parts.push(parsedAngle.hook);
+      parts.push(article);
+      if (parsedAngle.commentPrompt) parts.push(`**评论区聊聊**：${parsedAngle.commentPrompt}`);
+      article = parts.join('\n\n');
+    }
     return { titles, summary: summaryWithCat, article, imagePrompts };
   }
 
   const sections = [...tpl.sections];
+  if (arcMeta.id !== 'default') {
+    const opening = arcMeta.zeroKeyOpeningPrefix(short);
+    if (opening) sections[0] = `${opening}\n\n${sections[0]}`;
+    if (arcMeta.zeroKeyTwistBridge && sections.length >= 2) {
+      sections.splice(Math.max(1, sections.length - 1), 0, arcMeta.zeroKeyTwistBridge);
+    }
+  }
+  if (multiCatBlock) {
+    sections.splice(1, 0, multiCatBlock);
+  }
+  if (parsedAngle.isStructured) {
+    if (parsedAngle.hook) {
+      sections[0] = `${parsedAngle.hook}\n\n${sections[0]}`;
+    }
+    if (parsedAngle.psychology && sections.length >= 2) {
+      sections[1] = `${sections[1]}\n\n> **说到底**：${parsedAngle.psychology}`;
+    }
+    if (parsedAngle.commentPrompt && sections.length >= 1) {
+      sections[sections.length - 1] = `${sections[sections.length - 1].replace(/\*\*今日(?:吃瓜)?互动\*\*：[\s\S]*$/, '').trim()}\n\n**今日互动**：${parsedAngle.commentPrompt}`;
+    }
+  }
   if (cat) {
     sections[0] = `先交代一下背景：我家${cat.breed}「${cat.name}」（${cat.age}，${cat.personality}）前阵子也碰到过类似情况。\n\n${sections[0]}`;
+  }
+  if (sponsorBlock) {
+    sections.splice(Math.max(1, sections.length - 1), 0, sponsorBlock.trim());
   }
   if (spec.id === 'zhihu') {
     sections.unshift(`> **先说结论**：针对「${topic}」，从${angle}出发，最稳妥的做法是先排查环境应激与饮食结构，再结合 72 小时日常记录做温和调整。`);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCommentEngagementPack,
   buildDouyinScript,
   buildMomentsCopy,
   buildPinnedComment,
@@ -51,5 +52,26 @@ describe('multi-platform distribution helpers', () => {
     const out = buildWeitoutiaoCopy(sampleDraft);
     expect(out).toContain('【猫咪不爱喝水？3招骗水实操】');
     expect(out).toContain('· 为什么猫不爱喝水');
+  });
+
+  it('builds 3-tier comment engagement pack with cat persona injection', () => {
+    const pack = buildCommentEngagementPack(
+      { ...sampleDraft, tone: 'story' },
+      {
+        id: 'cat_1',
+        name: '橘座',
+        breed: '橘猫',
+        age: '3岁',
+        personality: '贪吃粘人',
+        visualPrompt: 'a fluffy ginger tabby cat',
+      },
+    );
+    expect(pack).toHaveLength(3);
+    expect(pack[0].floor).toContain('1楼');
+    expect(pack[0].text).toContain('「橘座」');
+    expect(pack[1].floor).toContain('2楼');
+    expect(pack[1].text).toContain('3岁橘猫「橘座」');
+    expect(pack[2].floor).toContain('3楼');
+    expect(pack[2].text).toContain('晒猫接龙');
   });
 });

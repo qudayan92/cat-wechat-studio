@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   RotateCcw,
   Share2,
   ShieldCheck,
@@ -12,7 +13,15 @@ import {
   X,
 } from 'lucide-react';
 import { copyText } from '../lib/clipboard';
+import { formatCommentSandboxText, simulateReaderComments } from '../lib/commentSimulator';
+import { triggerFileDownload } from '../lib/exporter';
 import {
+  buildCatVideoStoryboard,
+  buildStoryboardCsv,
+  formatStoryboardText,
+} from '../lib/videoStoryboard';
+import {
+  buildCommentEngagementPack,
   buildDouyinScript,
   buildMomentsCopy,
   buildPinnedComment,
@@ -27,12 +36,14 @@ import {
 import { evaluatePublishReadiness, type ReadinessFixAction } from '../lib/readiness';
 import { useStudioStore } from '../store/useStudioStore';
 
-type DistChannel = 'xhs' | 'moments' | 'comment' | 'douyin' | 'weitoutiao';
+type DistChannel = 'xhs' | 'moments' | 'comment' | 'sandbox' | 'storyboard' | 'douyin' | 'weitoutiao';
 
 const DIST_CHANNELS: { id: DistChannel; label: string; toastLabel: string }[] = [
   { id: 'xhs', label: '小红书笔记', toastLabel: '小红书笔记文案' },
   { id: 'moments', label: '朋友圈短评', toastLabel: '朋友圈转发短评' },
-  { id: 'comment', label: '评论区置顶', toastLabel: '评论区置顶互动语' },
+  { id: 'comment', label: '评论区三连控评', toastLabel: '评论区三连控评神评包' },
+  { id: 'sandbox', label: '读者评论沙盘', toastLabel: '读者评论沙盘与神回复' },
+  { id: 'storyboard', label: '短视频分镜表', toastLabel: '短视频实拍分镜台本' },
   { id: 'douyin', label: '抖音口播', toastLabel: '抖音/视频号口播脚本' },
   { id: 'weitoutiao', label: '微头条动态', toastLabel: '微头条短动态文案' },
 ];
@@ -44,6 +55,8 @@ export function ChecklistTab() {
   const douyinCard = useStudioStore((s) => s.douyinCard);
   const accountName = useStudioStore((s) => s.accountName);
   const auditRules = useStudioStore((s) => s.auditRules);
+  const catProfiles = useStudioStore((s) => s.catProfiles);
+  const activeCatId = useStudioStore((s) => s.activeCatId);
   const toggleChecklistItem = useStudioStore((s) => s.toggleChecklistItem);
   const addChecklistItem = useStudioStore((s) => s.addChecklistItem);
   const deleteChecklistItem = useStudioStore((s) => s.deleteChecklistItem);
@@ -56,6 +69,24 @@ export function ChecklistTab() {
   const [newItem, setNewItem] = useState('');
   const [activeChannel, setActiveChannel] = useState<DistChannel>('xhs');
   const [copiedKey, setCopiedKey] = useState<DistChannel | null>(null);
+  const [copiedFloorId, setCopiedFloorId] = useState<string | null>(null);
+
+  const activeCat = useMemo(
+    () => (activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null),
+    [activeCatId, catProfiles],
+  );
+  const commentPack = useMemo(
+    () => buildCommentEngagementPack(draft, activeCat),
+    [activeCat, draft],
+  );
+  const sandboxPairs = useMemo(
+    () => simulateReaderComments(draft, activeCat),
+    [activeCat, draft],
+  );
+  const storyboardShots = useMemo(
+    () => buildCatVideoStoryboard(draft, activeCat),
+    [activeCat, draft],
+  );
 
   const readiness = useMemo(
     () => evaluatePublishReadiness(draft, platform, auditRules, douyinCard),
@@ -69,13 +100,17 @@ export function ChecklistTab() {
       case 'moments':
         return buildMomentsCopy(draft, accountName);
       case 'comment':
-        return buildPinnedComment(draft);
+        return buildPinnedComment(draft, activeCat);
+      case 'sandbox':
+        return formatCommentSandboxText(draft, activeCat);
+      case 'storyboard':
+        return formatStoryboardText(draft, activeCat);
       case 'douyin':
         return buildDouyinScript(draft);
       case 'weitoutiao':
         return buildWeitoutiaoCopy(draft);
     }
-  }, [accountName, activeChannel, draft]);
+  }, [accountName, activeCat, activeChannel, draft]);
 
   const doneCount = checklist.filter((c) => c.done).length;
   const pct = checklist.length > 0 ? Math.round((doneCount / checklist.length) * 100) : 0;
@@ -342,9 +377,156 @@ export function ChecklistTab() {
           })}
         </div>
 
-        <pre className="p-3.5 rounded-2xl bg-black/25 border border-white/[0.08] text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap break-words font-sans max-h-[210px] overflow-y-auto">
-          {distText}
-        </pre>
+        {activeChannel === 'comment' ? (
+          <div className="space-y-2">
+            {commentPack.map((item) => {
+              const badgeClass =
+                item.emotion === 'warm'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : item.emotion === 'roast'
+                    ? 'bg-[#F08A3C]/18 text-[#FAD0AA]'
+                    : 'bg-sky-500/15 text-sky-300';
+              const isCopied = copiedFloorId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="p-3 rounded-2xl bg-black/25 border border-white/[0.08] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="font-medium text-zinc-100">{item.floor}</span>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] ${badgeClass}`}>{item.roleLabel}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyText(item.text);
+                        if (ok) {
+                          setCopiedFloorId(item.id);
+                          showToast(`已复制「${item.floor}」神评`);
+                          window.setTimeout(
+                            () => setCopiedFloorId((cur) => (cur === item.id ? null : cur)),
+                            1600,
+                          );
+                        } else {
+                          showToast('复制失败，请检查剪贴板权限', true);
+                        }
+                      }}
+                      className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] text-zinc-200 hover:text-white"
+                    >
+                      {isCopied ? (
+                        <Check className="w-3 h-3 text-emerald-400" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3" strokeWidth={1.75} />
+                      )}
+                      <span>{isCopied ? '已复制' : '复制单条'}</span>
+                    </button>
+                  </div>
+                  <p className="text-xs text-zinc-200 leading-relaxed">{item.text}</p>
+                </div>
+              );
+            })}
+          </div>
+        ) : activeChannel === 'sandbox' ? (
+          <div className="space-y-2">
+            {sandboxPairs.map((pair) => {
+              const isCopied = copiedFloorId === pair.id;
+              return (
+                <div
+                  key={pair.id}
+                  className="p-3 rounded-2xl bg-black/25 border border-white/[0.08] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="font-medium text-zinc-100">{pair.personaLabel}</span>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] ${pair.badgeClass}`}>{pair.intentTag}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyText(pair.authorReply);
+                        if (ok) {
+                          setCopiedFloorId(pair.id);
+                          showToast(`已复制应对「${pair.personaLabel}」的神回复`);
+                          window.setTimeout(
+                            () => setCopiedFloorId((cur) => (cur === pair.id ? null : cur)),
+                            1600,
+                          );
+                        } else {
+                          showToast('复制失败，请检查剪贴板权限', true);
+                        }
+                      }}
+                      className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] text-zinc-200 hover:text-white"
+                    >
+                      {isCopied ? (
+                        <Check className="w-3 h-3 text-emerald-400" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3" strokeWidth={1.75} />
+                      )}
+                      <span>{isCopied ? '已复制' : '复制神回复'}</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 leading-relaxed bg-white/[0.03] px-2.5 py-1.5 rounded-lg">
+                    <span className="text-zinc-500">预判读者留言：</span>“{pair.readerComment}”
+                  </p>
+                  <p className="text-xs text-zinc-100 leading-relaxed">
+                    <span className="text-[#FAD0AA] font-medium">作者推荐回复：</span>
+                    {pair.authorReply}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        ) : activeChannel === 'storyboard' ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-zinc-400">
+              <span>45秒猫咪抓拍镜头 × 花字 × 情绪口播分镜（共 {storyboardShots.length} 镜）</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = buildStoryboardCsv(draft, activeCat);
+                  triggerFileDownload(csv, '猫宠短视频分镜台本.csv', 'text/csv;charset=utf-8');
+                  showToast('已下载「猫宠短视频分镜台本.csv」');
+                }}
+                className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] text-[#FAD0AA] hover:text-white"
+              >
+                <Download className="w-3 h-3" strokeWidth={1.75} />
+                <span>导出分镜 CSV</span>
+              </button>
+            </div>
+            <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+              {storyboardShots.map((shot) => (
+                <div
+                  key={shot.shotNo}
+                  className="p-3 rounded-2xl bg-black/25 border border-white/[0.08] space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-zinc-100">
+                      镜 {shot.shotNo} · {shot.stageLabel}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#F08A3C]/18 text-[#FAD0AA] font-mono text-[10px]">
+                      {shot.timeRange}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-200/90 leading-relaxed">{shot.catActionShot}</p>
+                  <p className="text-[11px] text-zinc-300 leading-relaxed">
+                    <span className="text-zinc-500">画面花字：</span>
+                    {shot.screenOverlay}
+                  </p>
+                  <p className="text-[11px] text-zinc-200 leading-relaxed">
+                    <span className="text-zinc-500">口播台词：</span>
+                    {shot.voiceover}
+                  </p>
+                  <p className="text-[10px] text-zinc-500">BGM/音效：{shot.bgmCue}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <pre className="p-3.5 rounded-2xl bg-black/25 border border-white/[0.08] text-xs text-zinc-200 leading-relaxed whitespace-pre-wrap break-words font-sans max-h-[210px] overflow-y-auto">
+            {distText}
+          </pre>
+        )}
       </div>
     </div>
   );

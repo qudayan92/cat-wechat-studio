@@ -378,3 +378,113 @@ export function buildMimicDraftFromStructure(
     imagePrompts,
   };
 }
+
+/* ==================== 4. 多款猫粮横向对比表生成器 ==================== */
+
+export interface CatFoodCompareItem {
+  name: string;
+  protein: string;
+  fat: string;
+  pricePerKg: string;
+  mainMeat: string;
+  suitability: string;
+}
+
+export const DEFAULT_COMPARE_FOODS: CatFoodCompareItem[] = [
+  {
+    name: '低温烘焙纯鸡粮（示例A）',
+    protein: '42%',
+    fat: '16%',
+    pricePerKg: '¥78/kg',
+    mainMeat: '鲜鸡肉 72%',
+    suitability: '易黑下巴 / 挑食成猫',
+  },
+  {
+    name: '单一鸭肉低敏膨化粮（示例B）',
+    protein: '38%',
+    fat: '14%',
+    pricePerKg: '¥56/kg',
+    mainMeat: '鲜鸭肉 + 鸭肉粉',
+    suitability: '玻璃胃 / 易软便猫咪',
+  },
+  {
+    name: '高蛋白控制体重粮（示例C）',
+    protein: '40%',
+    fat: '11%',
+    pricePerKg: '¥68/kg',
+    mainMeat: '鲜鸡肉 + 鱼肉',
+    suitability: '已绝育 / 易发胖室内猫',
+  },
+];
+
+export function buildCatFoodComparisonMarkdown(items: CatFoodCompareItem[]): string {
+  const valid = items.filter((it) => it.name.trim());
+  if (valid.length === 0) return '';
+  const rows = valid.map(
+    (it) =>
+      `| ${it.name.trim()} | ${it.protein || '-'} | ${it.fat || '-'} | ${it.pricePerKg || '-'} | ${it.mainMeat || '-'} | ${it.suitability || '-'} |`,
+  );
+  return [
+    '## 横向对比：核心参数一图看清',
+    '',
+    '| 产品名称 | 粗蛋白 | 粗脂肪 | 折合单价 | 主肉源 | 适配猫咪 |',
+    '| :--- | :---: | :---: | :---: | :--- | :--- |',
+    ...rows,
+    '',
+    '> **选粮小贴士**：换任何新粮都请预留 **7–10 天渐进混粮期**，同时观察便便成形度与黑下巴变化。',
+  ].join('\n');
+}
+
+/* ==================== 5. 猫咪驱虫 / 疫苗 / 体检周期速查卡 ==================== */
+
+export type CatLifeStage = 'kitten' | 'adult' | 'senior';
+
+export interface CareScheduleRow {
+  category: string;
+  cycle: string;
+  keyNote: string;
+}
+
+export const CAT_CARE_SCHEDULES: Record<CatLifeStage, { label: string; rows: CareScheduleRow[] }> = {
+  kitten: {
+    label: '幼猫阶段（2–12 月龄）',
+    rows: [
+      { category: '核心疫苗（猫三联）', cycle: '8周 / 12周 / 16周龄各 1 针', keyNote: '接回家先观察 7–10 天健康无软便再接种' },
+      { category: '狂犬疫苗', cycle: '12–16 周龄接种 1 针', keyNote: '与猫三联错开 1 周更稳妥，按当地养宠规范执行' },
+      { category: '体内外驱虫', cycle: '每月 1 次（体重达标后）', keyNote: '务必按幼猫体重核对滴剂规格，避免过量' },
+      { category: '绝育评估', cycle: '6–8 月龄（首次发情前后）', keyNote: '术前做基础血常规+心超评估更安心' },
+    ],
+  },
+  adult: {
+    label: '成年猫阶段（1–7 岁）',
+    rows: [
+      { category: '疫苗加强针', cycle: '首免后满 1 年加强，之后每 1–3 年抗体检测/补打', keyNote: '建议先查抗体滴度，避免过度免疫' },
+      { category: '体内外驱虫', cycle: '纯室内外驱 1–2 月/次，内驱 3 月/次', keyNote: '喂生骨肉或常出门遛猫需缩短至每月 1 次' },
+      { category: '年度基础体检', cycle: '每年 1 次', keyNote: '重点关注血常规、生化（肝肾指标）、尿检与口腔牙结石' },
+      { category: '日常居家自查', cycle: '每周 1 次', keyNote: '观察尿团数量与大小、体重波动及牙龈红线' },
+    ],
+  },
+  senior: {
+    label: '中老年猫阶段（7 岁以上）',
+    rows: [
+      { category: '全面体检', cycle: '每 6 个月 1 次', keyNote: '建议增加 SDMA 早期肾指标、甲状腺 T4、血压与腹部 B 超' },
+      { category: '关节与活动观察', cycle: '每月观察记录', keyNote: '留意跳高犹豫、理毛减少或步态僵硬，必要时咨询兽医' },
+      { category: '驱虫与疫苗', cycle: '遵兽医个体评估', keyNote: '老年纯室内猫优先做抗体检测，温和驱虫减少应激' },
+      { category: '饮水与肾脏养护', cycle: '每日追踪', keyNote: '增加湿粮与流动饮水点，突然多饮多尿需尽快查生化' },
+    ],
+  },
+};
+
+export function buildCatCareScheduleMarkdown(stage: CatLifeStage): string {
+  const cfg = CAT_CARE_SCHEDULES[stage] || CAT_CARE_SCHEDULES.adult;
+  const rows = cfg.rows.map((r) => `| ${r.category} | ${r.cycle} | ${r.keyNote} |`);
+  return [
+    `## ${cfg.label} · 驱虫 / 疫苗 / 体检周期速查表`,
+    '',
+    '| 项目 | 建议周期 | 实操注意事项 |',
+    '| :--- | :--- | :--- |',
+    ...rows,
+    '',
+    '> **温馨提示**：以上为常见居家养护参考周期，涉及具体疫苗品牌、用药剂量与个体体质差异，请以执业兽医面诊方案为准。',
+  ].join('\n');
+}

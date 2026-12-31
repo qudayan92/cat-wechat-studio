@@ -18,7 +18,12 @@ import {
   PLATFORMS,
   type PlatformId,
 } from '../lib/platforms';
-import { buildWeeklySchedulePlan, getWeekDates } from '../lib/hotspots';
+import { buildSeriesSchedulePlan, buildWeeklySchedulePlan, getWeekDates } from '../lib/hotspots';
+import { AMMO_CATEGORY_META, insertAmmoIntoArticle } from '../lib/ammoLibrary';
+import { injectEmotionBlock, type EmotionBoostKind } from '../lib/emotionScore';
+import type { NarrativeArcId } from '../lib/narrativeArcs';
+import { extractPersonalWinningFormula } from '../lib/winningFormula';
+import type { ImportedReviewRow } from '../lib/analytics';
 import { createDefaultDouyinCard } from '../lib/douyinCard';
 import {
   estimateCredits,
@@ -64,7 +69,9 @@ import {
   generateAltTitles,
   POLISH_META,
   polishArticleLocally,
+  rewriteSingleParagraphInArticle,
   splitLongParagraphs,
+  type ParagraphRewriteMode,
   type PolishMode,
 } from '../lib/polish';
 import { IMG_TOKEN_PREFIX } from '../lib/markdown';
@@ -90,6 +97,8 @@ import type {
   ScheduleStatus,
   SnippetCategory,
   SnippetItem,
+  SponsoredBrief,
+  StyleSample,
   TextError,
   ThemeKey,
   Tone,
@@ -193,7 +202,13 @@ interface StudioState {
   snippets: SnippetItem[];
   catProfiles: CatProfile[];
   activeCatId: string | null;
+  coStarCatIds: string[];
+  narrativeArc: NarrativeArcId;
+  useWinningFormula: boolean;
   douyinCard: DouyinCardSpec;
+  styleSamples: StyleSample[];
+  activeStyleSampleId: string | null;
+  sponsoredBrief: SponsoredBrief;
 
   // 当前稿件与历史记录
   draft: Draft;
@@ -225,6 +240,7 @@ interface StudioState {
   isRefreshingTitles: boolean;
   titleSeed: number;
   previousDraftSnapshot: { titles: string[]; article: string } | null;
+  optimizationStack: Array<{ titles: string[]; article: string }>;
   textError: TextError | null;
   imageLoading: Record<number, boolean>;
   imageErrors: Record<number, ImageError>;
@@ -258,20 +274,34 @@ interface StudioState {
   addScheduleItem: (input: { date: string; topic: string; platform: PlatformId; tone: Tone }) => ScheduleItem;
   updateScheduleStatus: (id: string, status: ScheduleStatus) => void;
   updateScheduleMetrics: (id: string, metrics: Omit<ScheduleMetrics, 'updatedAt'>) => void;
+  importReviewMetricsBatch: (rows: ImportedReviewRow[]) => number;
   deleteScheduleItem: (id: string) => void;
   fillWeekSchedule: (anchorIso: string) => number;
+  createSeriesSchedule: (input: {
+    seriesTitle: string;
+    episodes: 3 | 5 | 7;
+    startDateIso: string;
+    platform: PlatformId;
+  }) => number;
   startWritingFromSchedule: (id: string) => void;
   markActiveSchedulePublished: () => void;
   addSnippet: (title: string, category: SnippetCategory, content: string) => void;
   deleteSnippet: (id: string) => void;
-  insertSnippetToArticle: (id: string) => void;
+  insertSnippetToArticle: (id: string, placement?: 'opening' | 'closing') => void;
   selectCatProfile: (id: string | null) => void;
+  toggleCoStarCat: (id: string) => void;
+  setNarrativeArc: (arc: NarrativeArcId) => void;
+  setUseWinningFormula: (enabled: boolean) => void;
   addCatProfile: (input: Omit<CatProfile, 'id'>) => void;
   deleteCatProfile: (id: string) => void;
   setDouyinPlayType: (playType: DouyinPlayType) => void;
   updateDouyinCard: (updater: (cur: DouyinCardSpec) => DouyinCardSpec) => void;
   resetDouyinCardForTopic: () => void;
   generateDouyinCardWithAi: () => Promise<void>;
+  selectStyleSample: (id: string | null) => void;
+  addStyleSample: (title: string, excerpt: string) => void;
+  deleteStyleSample: (id: string) => void;
+  setSponsoredBrief: (patch: Partial<SponsoredBrief>) => void;
   toggleDirectEdit: (force?: boolean) => void;
 
   setActiveSubTab: (tab: SubTab) => void;
@@ -293,14 +323,18 @@ interface StudioState {
     meta: { topic: string; tone?: Tone; source: string },
   ) => void;
   adaptCurrentDraftToPlatform: (targetPlatform: PlatformId) => Promise<void>;
+  batchAdaptDraftToPlatforms: (targetPlatforms: PlatformId[]) => number;
   cancelGenerate: () => void;
   switchTextModelAndRetry: (model: string) => Promise<void>;
 
   regenerateTitles: () => Promise<void>;
   polishArticle: (mode: PolishMode) => Promise<void>;
+  rewriteParagraph: (paragraphIndex: number, mode: ParagraphRewriteMode) => void;
   deaiArticle: () => Promise<void>;
+  injectEmotionBoost: (kind: EmotionBoostKind) => void;
   autoSplitParagraphs: () => void;
   autoDesensitize: () => void;
+  undoStepOptimization: () => void;
   undoLastOptimization: () => void;
 
   discoverModels: (overrideApi?: Pick<ApiConfig, 'endpoint' | 'key'>) => Promise<ModelCatalog | null>;
@@ -398,7 +432,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_CAT_PROFILES;
   })(),
   activeCatId: loadStorage<string | null>(STORAGE_KEYS.ACTIVE_CAT, null),
+  coStarCatIds: [],
+  narrativeArc: 'default',
+  useWinningFormula: false,
   douyinCard: loadStorage<DouyinCardSpec>(STORAGE_KEYS.DOUYIN_CARD, createDefaultDouyinCard('quiz')),
+  styleSamples: loadStorage<StyleSample[]>(STORAGE_KEYS.STYLE_SAMPLES, []),
+  activeStyleSampleId: loadStorage<string | null>(STORAGE_KEYS.ACTIVE_STYLE_SAMPLE, null),
+  sponsoredBrief: { enabled: false, brand: '', sellingPoints: '', cta: '' },
 
   draft: initialDraft,
   history: loadStorage<Draft[]>(STORAGE_KEYS.HISTORY, []),
@@ -430,6 +470,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isRefreshingTitles: false,
   titleSeed: 0,
   previousDraftSnapshot: null,
+  optimizationStack: [],
   textError: null,
   imageLoading: {},
   imageErrors: {},
@@ -751,6 +792,44 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     get().showToast('已保存发布数据复盘');
   },
 
+  importReviewMetricsBatch: (rows) => {
+    if (!rows.length) return 0;
+    const now = Date.now();
+    const next = [...get().schedule];
+    rows.forEach((row, idx) => {
+      const existingIdx = next.findIndex((it) => it.date === row.date && it.topic === row.topic);
+      const metrics: ScheduleMetrics = {
+        views: row.views,
+        likes: row.likes,
+        collects: row.collects,
+        comments: row.comments,
+        followers: row.followers,
+        landingClicks: row.landingClicks,
+        note: row.note,
+        updatedAt: now + idx,
+      };
+      if (existingIdx >= 0) {
+        next[existingIdx] = { ...next[existingIdx], status: 'published', metrics };
+      } else {
+        next.push({
+          id: uid(`csv${idx}`),
+          date: row.date,
+          topic: row.topic,
+          platform: row.platform,
+          tone: row.tone,
+          status: 'published',
+          metrics,
+          createdAt: now + idx,
+        });
+      }
+    });
+    next.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+    get().showToast(`已成功导入 ${rows.length} 条复盘表现数据`);
+    return rows.length;
+  },
+
   deleteScheduleItem: (id) => {
     const next = get().schedule.filter((item) => item.id !== id);
     saveStorage(STORAGE_KEYS.SCHEDULE, next);
@@ -782,6 +861,37 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     saveStorage(STORAGE_KEYS.SCHEDULE, next);
     set({ schedule: next });
     get().showToast(`已为本周自动排满 ${created.length} 天不重样选题`);
+    return created.length;
+  },
+
+  createSeriesSchedule: ({ seriesTitle, episodes, startDateIso, platform }) => {
+    const clean = seriesTitle.trim();
+    if (!clean) {
+      get().showToast('请输入专题连载名称', true);
+      return 0;
+    }
+    const planned = buildSeriesSchedulePlan({
+      seriesTitle: clean,
+      episodes,
+      startDateIso,
+      platform,
+    });
+    const now = Date.now();
+    const created: ScheduleItem[] = planned.map((p, idx) => ({
+      id: uid(`ser${idx}`),
+      date: p.date,
+      topic: p.topic,
+      platform: p.platform,
+      tone: p.tone,
+      status: 'todo',
+      createdAt: now + idx,
+    }));
+    const next = [...get().schedule, ...created].sort(
+      (a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt,
+    );
+    saveStorage(STORAGE_KEYS.SCHEDULE, next);
+    set({ schedule: next });
+    get().showToast(`已生成「${clean}」共 ${created.length} 期连载排期`);
     return created.length;
   },
 
@@ -851,27 +961,55 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     get().showToast('已删除该素材');
   },
 
-  insertSnippetToArticle: (id) => {
+  insertSnippetToArticle: (id, placement) => {
     const found = get().snippets.find((s) => s.id === id);
     if (!found) return;
-    const { draft } = get();
+    const { draft, optimizationStack } = get();
+    const targetPlacement = placement || AMMO_CATEGORY_META[found.category]?.defaultPlacement || 'closing';
     const snapshot = { titles: [...draft.titles], article: draft.article };
-    const nextArticle = `${draft.article.trim()}\n\n${found.content}`;
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
+    const nextArticle = insertAmmoIntoArticle(draft.article, found.content, targetPlacement);
     const nextDraft = { ...draft, article: nextArticle };
     persistDraft(nextDraft);
-    set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
-    get().showToast(`已将「${found.title}」插入文末（可撤销）`);
+    set({
+      draft: nextDraft,
+      optimizationStack: nextStack,
+      previousDraftSnapshot: nextStack[0],
+      directEdit: false,
+    });
+    get().showToast(`已将「${found.title}」插入正文${targetPlacement === 'opening' ? '开篇' : '文末'}（可撤销）`);
   },
 
   selectCatProfile: (id) => {
     saveStorage(STORAGE_KEYS.ACTIVE_CAT, id);
-    set({ activeCatId: id });
+    const filteredCo = id ? get().coStarCatIds.filter((cid) => cid !== id) : [];
+    set({ activeCatId: id, coStarCatIds: filteredCo });
     if (id) {
       const cat = get().catProfiles.find((c) => c.id === id);
       if (cat) get().showToast(`已选定出镜主角「${cat.name}」，生成文案与配图将自动带入`);
     } else {
       get().showToast('已取消指定出镜猫咪');
     }
+  },
+
+  toggleCoStarCat: (id) => {
+    const { activeCatId, coStarCatIds, catProfiles } = get();
+    if (!activeCatId || id === activeCatId) return;
+    const exists = coStarCatIds.includes(id);
+    const next = exists ? coStarCatIds.filter((cid) => cid !== id) : [...coStarCatIds, id].slice(0, 2);
+    set({ coStarCatIds: next });
+    const target = catProfiles.find((c) => c.id === id);
+    if (target) {
+      get().showToast(exists ? `已移出同台搭档「${target.name}」` : `已加入多猫剧场搭档「${target.name}」`);
+    }
+  },
+
+  setNarrativeArc: (arc) => {
+    set({ narrativeArc: arc });
+  },
+
+  setUseWinningFormula: (enabled) => {
+    set({ useWinningFormula: enabled });
   },
 
   addCatProfile: (input) => {
@@ -976,6 +1114,50 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  selectStyleSample: (id) => {
+    saveStorage(STORAGE_KEYS.ACTIVE_STYLE_SAMPLE, id);
+    set({ activeStyleSampleId: id });
+    if (id) {
+      const s = get().styleSamples.find((item) => item.id === id);
+      if (s) get().showToast(`已启用个人文风样本「${s.title}」`);
+    } else {
+      get().showToast('已关闭个人文风样本锚定');
+    }
+  },
+
+  addStyleSample: (title, excerpt) => {
+    const cleanTitle = title.trim();
+    const cleanExcerpt = excerpt.trim();
+    if (!cleanTitle || cleanExcerpt.length < 20) {
+      get().showToast('请填写样本名称并粘贴至少 20 字的真实原文片段', true);
+      return;
+    }
+    const created: StyleSample = {
+      id: uid('style'),
+      title: cleanTitle,
+      excerpt: cleanExcerpt.slice(0, 800),
+      createdAt: Date.now(),
+    };
+    const next = [created, ...get().styleSamples];
+    saveStorage(STORAGE_KEYS.STYLE_SAMPLES, next);
+    saveStorage(STORAGE_KEYS.ACTIVE_STYLE_SAMPLE, created.id);
+    set({ styleSamples: next, activeStyleSampleId: created.id });
+    get().showToast(`已保存并启用文风样本「${created.title}」`);
+  },
+
+  deleteStyleSample: (id) => {
+    const next = get().styleSamples.filter((s) => s.id !== id);
+    const nextActive = get().activeStyleSampleId === id ? null : get().activeStyleSampleId;
+    saveStorage(STORAGE_KEYS.STYLE_SAMPLES, next);
+    saveStorage(STORAGE_KEYS.ACTIVE_STYLE_SAMPLE, nextActive);
+    set({ styleSamples: next, activeStyleSampleId: nextActive });
+    get().showToast('已删除该文风样本');
+  },
+
+  setSponsoredBrief: (patch) => {
+    set((s) => ({ sponsoredBrief: { ...s.sponsoredBrief, ...patch } }));
+  },
+
   toggleDirectEdit: (force) => {
     const next = typeof force === 'boolean' ? force : !get().directEdit;
     set({ directEdit: next });
@@ -1029,6 +1211,55 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ draft: next });
   },
 
+  batchAdaptDraftToPlatforms: (targetPlatforms) => {
+    const { draft, platform, history } = get();
+    const targets = [...new Set(targetPlatforms)].filter((p) => p !== platform);
+    if (targets.length === 0) {
+      get().showToast('请至少选择 1 个其他目标平台', true);
+      return 0;
+    }
+
+    const generated: Draft[] = targets.map((pid, idx) => {
+      const targetSpec = getPlatformSpec(pid);
+      const adapted = adaptDraftLocally(draft, pid);
+      const normalizedPrompts = targetSpec.imageSlots.map((slot, sIdx) => {
+        const src = adapted.imagePrompts[sIdx];
+        return {
+          label: src?.label || slot.label,
+          aspectRatio: src?.aspectRatio || slot.aspectRatio,
+          width: src?.width || slot.width,
+          height: src?.height || slot.height,
+          isCustomSize: false,
+          text: src?.text || `Editorial cat visual for ${targetSpec.name}, ${slot.styleHint}`,
+          imageUrl: draft.imagePrompts[sIdx]?.imageUrl,
+        };
+      });
+      return {
+        ...createDraftFromContent(
+          { ...adapted, imagePrompts: normalizedPrompts },
+          {
+            topic: draft.topic,
+            tone: draft.tone,
+            platform: pid,
+            source: `矩阵批量转写（${getPlatformSpec(platform).shortName} → ${targetSpec.shortName}）`,
+          },
+        ),
+        id: uid(`mtx${idx}`),
+        createdAt: Date.now() + idx,
+      };
+    });
+
+    const nextHistory = [
+      ...generated,
+      draft,
+      ...history.filter((h) => h.id !== draft.id && !generated.some((g) => g.id === h.id)),
+    ].slice(0, HISTORY_LIMIT);
+    persistHistory(nextHistory);
+    set({ history: nextHistory, historyDrawerOpen: true });
+    get().showToast(`已一键生成 ${generated.length} 个平台矩阵版本并归档至历史稿件`);
+    return generated.length;
+  },
+
   cancelGenerate: () => {
     if (activeAbortController) {
       activeAbortController.abort();
@@ -1051,11 +1282,38 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       history,
       catProfiles,
       activeCatId,
+      coStarCatIds,
+      narrativeArc,
+      useWinningFormula,
+      schedule,
+      styleSamples,
+      activeStyleSampleId,
+      sponsoredBrief,
     } = get();
     const spec = getPlatformSpec(platform);
     const activeToneOpt = (platformTones[platform] || []).find((t) => t.id === activeToneOptionId);
     const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
-    const params = { platform, topic, tone, toneLabel: activeToneOpt?.label, wordCount, angle, catProfile: activeCat };
+    const coCats = activeCat
+      ? catProfiles.filter((c) => c.id !== activeCat.id && coStarCatIds.includes(c.id))
+      : [];
+    const activeStyle = activeStyleSampleId ? styleSamples.find((s) => s.id === activeStyleSampleId) || null : null;
+    const winningFormulaNote = useWinningFormula
+      ? extractPersonalWinningFormula(schedule).promptNote
+      : undefined;
+    const params = {
+      platform,
+      topic,
+      tone,
+      toneLabel: activeToneOpt?.label,
+      wordCount,
+      angle,
+      catProfile: activeCat,
+      coCats,
+      narrativeArc,
+      winningFormulaNote,
+      styleSample: activeStyle,
+      sponsoredBrief: sponsoredBrief.enabled ? sponsoredBrief : null,
+    };
 
     const commitDraft = (content: DraftContent, source: string) => {
       const normalizedPrompts = spec.imageSlots.map((slot, idx) => {
@@ -1102,6 +1360,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         draft: nextDraft,
         history: nextHistory,
         schedule: nextSchedule,
+        optimizationStack: [],
+        previousDraftSnapshot: null,
         imageLoading: {},
         imageErrors: {},
         directEdit: false,
@@ -1195,6 +1455,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       topic: nextDraft.topic,
       tone: nextDraft.tone,
       history: nextHistory,
+      optimizationStack: [],
+      previousDraftSnapshot: null,
       directEdit: false,
       imageLoading: {},
       imageErrors: {},
@@ -1270,14 +1532,20 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   regenerateTitles: async () => {
-    const { api, draft, topic, tone, titleSeed } = get();
+    const { api, draft, topic, tone, titleSeed, optimizationStack } = get();
     const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
 
     if (!isApiReady(api)) {
       const nextTitles = generateAltTitles(topic || draft.topic, tone, titleSeed);
       const nextDraft = { ...draft, titles: nextTitles, selectedTitleIdx: 0 };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, titleSeed: titleSeed + 1, previousDraftSnapshot: snapshot });
+      set({
+        draft: nextDraft,
+        titleSeed: titleSeed + 1,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+      });
       get().showToast('已换一批爆款标题');
       return;
     }
@@ -1289,13 +1557,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       });
       const nextDraft = { ...draft, titles: nextTitles, selectedTitleIdx: 0 };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, previousDraftSnapshot: snapshot });
+      set({ draft: nextDraft, optimizationStack: nextStack, previousDraftSnapshot: nextStack[0] });
       get().showToast('AI 已重新生成 3 个备选标题');
     } catch {
       const nextTitles = generateAltTitles(topic || draft.topic, tone, titleSeed);
       const nextDraft = { ...draft, titles: nextTitles, selectedTitleIdx: 0 };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, titleSeed: titleSeed + 1, previousDraftSnapshot: snapshot });
+      set({
+        draft: nextDraft,
+        titleSeed: titleSeed + 1,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+      });
       get().showToast('接口异常，已用本地引擎换一批标题', true);
     } finally {
       set({ isRefreshingTitles: false });
@@ -1303,15 +1576,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   polishArticle: async (mode) => {
-    const { api, draft } = get();
+    const { api, draft, optimizationStack } = get();
     const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
     const meta = POLISH_META[mode];
 
     if (!isApiReady(api)) {
       const nextArticle = polishArticleLocally(draft.article, mode);
       const nextDraft = { ...draft, article: nextArticle };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      set({
+        draft: nextDraft,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+        directEdit: false,
+      });
       get().showToast(`已按「${meta.label}」完成本地润色`);
       return;
     }
@@ -1323,7 +1602,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       });
       const nextDraft = { ...draft, article: rewritten };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      set({
+        draft: nextDraft,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+        directEdit: false,
+      });
       get().showToast(`AI 已按「${meta.label}」润色正文`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1333,10 +1617,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
+  rewriteParagraph: (paragraphIndex, mode) => {
+    const { draft, optimizationStack } = get();
+    const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextArticle = rewriteSingleParagraphInArticle(draft.article, paragraphIndex, mode);
+    if (nextArticle === draft.article) {
+      get().showToast('该段落已是紧凑表达，无需重复改写');
+      return;
+    }
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
+    const nextDraft = { ...draft, article: nextArticle };
+    persistDraft(nextDraft);
+    set({
+      draft: nextDraft,
+      optimizationStack: nextStack,
+      previousDraftSnapshot: nextStack[0],
+      directEdit: false,
+    });
+    const modeLabel = mode === 'roast' ? '加点槽点' : mode === 'warm' ? '加点温度' : '精简短句';
+    get().showToast(`已完成第 ${paragraphIndex + 1} 段「${modeLabel}」局部精修（可撤销）`);
+  },
+
   deaiArticle: async () => {
-    const { api, draft, snippets } = get();
+    const { api, draft, snippets, optimizationStack } = get();
     const beforeScore = detectAiFlavor(draft.article).riskScore;
     const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
     const catProfile = snippets.find((s) => s.category === 'profile')?.content;
 
     if (!isApiReady(api)) {
@@ -1344,7 +1650,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const afterScore = detectAiFlavor(result).riskScore;
       const nextDraft = { ...draft, article: result };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      set({
+        draft: nextDraft,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+        directEdit: false,
+      });
       get().showToast(
         changesCount > 0
           ? `已去 AI 味（风险指数 ${beforeScore} → ${afterScore}，可撤销）`
@@ -1372,14 +1683,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const afterScore = detectAiFlavor(rewritten).riskScore;
       const nextDraft = { ...draft, article: rewritten };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      set({
+        draft: nextDraft,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+        directEdit: false,
+      });
       get().showToast(`AI 去味完成（风险指数 ${beforeScore} → ${afterScore}，可撤销）`);
     } catch {
       const { result } = humanizeArticleLocally(draft.article, catProfile);
       const afterScore = detectAiFlavor(result).riskScore;
       const nextDraft = { ...draft, article: result };
       persistDraft(nextDraft);
-      set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+      set({
+        draft: nextDraft,
+        optimizationStack: nextStack,
+        previousDraftSnapshot: nextStack[0],
+        directEdit: false,
+      });
       get().showToast(`API 失败，已使用本地引擎去 AI 味（${beforeScore} → ${afterScore}）`);
     } finally {
       set({ isPolishing: false });
@@ -1387,21 +1708,48 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   autoSplitParagraphs: () => {
-    const { draft } = get();
+    const { draft, optimizationStack } = get();
     const { result, splitCount } = splitLongParagraphs(draft.article, 120);
     if (splitCount === 0) {
       get().showToast('当前段落长度均已适合手机阅读，无需拆分');
       return;
     }
     const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
     const nextDraft = { ...draft, article: result };
     persistDraft(nextDraft);
-    set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+    set({
+      draft: nextDraft,
+      optimizationStack: nextStack,
+      previousDraftSnapshot: nextStack[0],
+      directEdit: false,
+    });
     get().showToast(`已自动拆分 ${splitCount} 个长段落`);
   },
 
+  injectEmotionBoost: (kind) => {
+    const { draft, topic, optimizationStack } = get();
+    const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
+    const nextArticle = injectEmotionBlock(draft.article, kind, topic || draft.titles[draft.selectedTitleIdx] || '');
+    const nextDraft = { ...draft, article: nextArticle };
+    persistDraft(nextDraft);
+    set({
+      draft: nextDraft,
+      optimizationStack: nextStack,
+      previousDraftSnapshot: nextStack[0],
+      directEdit: false,
+    });
+    const labelMap: Record<EmotionBoostKind, string> = {
+      warm: '治愈温度段落',
+      roast: '真实槽点反差段',
+      comment: '评论区互动问句',
+    };
+    get().showToast(`已注入${labelMap[kind]}（可在改动对比中查看或撤销）`);
+  },
+
   autoDesensitize: () => {
-    const { draft } = get();
+    const { draft, optimizationStack } = get();
     let total = 0;
     const nextTitles = draft.titles.map((t) => {
       const r = desensitizeText(t);
@@ -1416,23 +1764,56 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
     const snapshot = { titles: [...draft.titles], article: draft.article };
+    const nextStack = [...optimizationStack, snapshot].slice(-12);
     const nextDraft = { ...draft, titles: nextTitles, article: artRes.result };
     persistDraft(nextDraft);
-    set({ draft: nextDraft, previousDraftSnapshot: snapshot, directEdit: false });
+    set({
+      draft: nextDraft,
+      optimizationStack: nextStack,
+      previousDraftSnapshot: nextStack[0],
+      directEdit: false,
+    });
     get().showToast(`已合规替换 ${total} 处敏感极限词`);
   },
 
+  undoStepOptimization: () => {
+    const { optimizationStack, previousDraftSnapshot, draft } = get();
+    if (optimizationStack.length === 0) {
+      if (previousDraftSnapshot) get().undoLastOptimization();
+      return;
+    }
+    const target = optimizationStack[optimizationStack.length - 1];
+    const remaining = optimizationStack.slice(0, -1);
+    const nextDraft = { ...draft, titles: target.titles, article: target.article };
+    persistDraft(nextDraft);
+    set({
+      draft: nextDraft,
+      optimizationStack: remaining,
+      previousDraftSnapshot: remaining[0] ?? null,
+      directEdit: false,
+    });
+    get().showToast(
+      remaining.length > 0 ? `已撤销上一步优化（还可继续撤销 ${remaining.length} 步）` : '已撤销至初始原稿',
+    );
+  },
+
   undoLastOptimization: () => {
-    const { previousDraftSnapshot, draft } = get();
-    if (!previousDraftSnapshot) return;
+    const { optimizationStack, previousDraftSnapshot, draft } = get();
+    const baseline = optimizationStack[0] || previousDraftSnapshot;
+    if (!baseline) return;
     const nextDraft = {
       ...draft,
-      titles: previousDraftSnapshot.titles,
-      article: previousDraftSnapshot.article,
+      titles: baseline.titles,
+      article: baseline.article,
     };
     persistDraft(nextDraft);
-    set({ draft: nextDraft, previousDraftSnapshot: null, directEdit: false });
-    get().showToast('已撤销上一次优化');
+    set({
+      draft: nextDraft,
+      optimizationStack: [],
+      previousDraftSnapshot: null,
+      directEdit: false,
+    });
+    get().showToast(optimizationStack.length > 1 ? `已一次性还原 ${optimizationStack.length} 步优化至初稿` : '已撤销上一次优化');
   },
 
   discoverModels: async (overrideApi) => {
@@ -1874,6 +2255,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       snippets: s.snippets,
       catProfiles: s.catProfiles,
       activeCatId: s.activeCatId,
+      coStarCatIds: s.coStarCatIds,
+      narrativeArc: s.narrativeArc,
+      useWinningFormula: s.useWinningFormula,
+      styleSamples: s.styleSamples,
+      activeStyleSampleId: s.activeStyleSampleId,
+      douyinCard: s.douyinCard,
     };
   },
 
@@ -1889,6 +2276,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       Array.isArray(snapshot.catProfiles) && snapshot.catProfiles.length ? snapshot.catProfiles : get().catProfiles;
     const activeCatId =
       snapshot.activeCatId !== undefined ? snapshot.activeCatId : get().activeCatId;
+    const coStarCatIds = Array.isArray(snapshot.coStarCatIds) ? snapshot.coStarCatIds : get().coStarCatIds;
+    const narrativeArc = snapshot.narrativeArc || get().narrativeArc;
+    const useWinningFormula =
+      typeof snapshot.useWinningFormula === 'boolean' ? snapshot.useWinningFormula : get().useWinningFormula;
+    const styleSamples = Array.isArray(snapshot.styleSamples) ? snapshot.styleSamples : get().styleSamples;
+    const activeStyleSampleId =
+      snapshot.activeStyleSampleId !== undefined ? snapshot.activeStyleSampleId : get().activeStyleSampleId;
+    const douyinCard = snapshot.douyinCard || get().douyinCard;
 
     persistDraft(snapshot.draft);
     persistHistory(history);
@@ -1902,6 +2297,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     saveStorage(STORAGE_KEYS.SNIPPETS, snippets);
     saveStorage(STORAGE_KEYS.CAT_PROFILES, catProfiles);
     saveStorage(STORAGE_KEYS.ACTIVE_CAT, activeCatId);
+    saveStorage(STORAGE_KEYS.STYLE_SAMPLES, styleSamples);
+    saveStorage(STORAGE_KEYS.ACTIVE_STYLE_SAMPLE, activeStyleSampleId);
+    saveStorage(STORAGE_KEYS.DOUYIN_CARD, douyinCard);
 
     set({
       draft: snapshot.draft,
@@ -1919,6 +2317,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       snippets,
       catProfiles,
       activeCatId,
+      coStarCatIds,
+      narrativeArc,
+      useWinningFormula,
+      styleSamples,
+      activeStyleSampleId,
+      douyinCard,
       directEdit: false,
       imageLoading: {},
       imageErrors: {},

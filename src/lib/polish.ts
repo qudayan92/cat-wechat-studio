@@ -168,3 +168,48 @@ export function polishArticleLocally(article: string, mode: PolishMode): string 
   if (clean.includes(lead)) return clean;
   return `${lead}\n\n${clean}`;
 }
+
+export type ParagraphRewriteMode = 'roast' | 'warm' | 'concise';
+
+/** F10：对单个段落进行局部快捷情绪改写（不破坏全篇其他已定稿段落） */
+export function rewriteParagraphLocally(paragraph: string, mode: ParagraphRewriteMode): string {
+  const trimmed = paragraph.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('![')) return paragraph;
+
+  if (mode === 'roast') {
+    const clean = trimmed.replace(/^>\s*/, '');
+    if (clean.includes('打脸') || clean.includes('小祖宗')) return trimmed;
+    return `${clean}——说真的，外人听着可能觉得离谱，但凡家里供着一只同款小祖宗的铲屎官，看到这儿估计已经默默捂住胸口了。`;
+  }
+
+  if (mode === 'warm') {
+    const clean = trimmed.replace(/^>\s*/, '');
+    if (clean.includes('笨拙地') || clean.includes('接住')) return trimmed;
+    return `${clean}有时候回头想想，小猫不会讲一句漂亮话，却总是用这些笨拙又固执的小细节，把我们的疲惫稳稳接住。`;
+  }
+
+  // mode === 'concise'：压缩冗余过渡词与水分，提炼紧凑短句
+  let concise = trimmed
+    .replace(/(?:其实说实话|不得不说的是|值得注意的是|换句话说|总而言之|其实)[，,、\s]*/g, '')
+    .replace(/非常非常/g, '格外')
+    .replace(/完完全全/g, '彻底');
+  const clauses = concise.split(/(?<=[。！？!?])/);
+  if (clauses.length > 2) {
+    concise = clauses.slice(0, 2).join('').trim();
+  } else if (Array.from(concise).length > 96) {
+    concise = `${Array.from(concise).slice(0, 88).join('')}。`;
+  }
+  return concise || trimmed;
+}
+
+/** 按双换行段落索引精准改写正文中的指定段落 */
+export function rewriteSingleParagraphInArticle(
+  article: string,
+  paragraphIndex: number,
+  mode: ParagraphRewriteMode,
+): string {
+  const blocks = article.split(/\n{2,}/);
+  if (paragraphIndex < 0 || paragraphIndex >= blocks.length) return article;
+  blocks[paragraphIndex] = rewriteParagraphLocally(blocks[paragraphIndex], mode);
+  return blocks.join('\n\n');
+}

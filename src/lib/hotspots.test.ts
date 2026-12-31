@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildSeriesSchedulePlan,
   buildWeeklySchedulePlan,
   curateLocalHotspotsForPlatform,
   decomposeViralCopyLocally,
@@ -68,5 +69,28 @@ describe('hotspot radar & content calendar planner', () => {
     expect(batch1).toHaveLength(4);
     expect(batch1.every((h) => h.platform === 'douyin_card')).toBe(true);
     expect(batch1[0].topic).not.toBe(batch2[0].topic);
+  });
+
+  it('builds and persists a multi-episode series schedule across consecutive dates', () => {
+    const plan = buildSeriesSchedulePlan({
+      seriesTitle: '新手接幼猫存活指南',
+      episodes: 5,
+      startDateIso: '2026-12-28',
+      platform: 'wechat',
+    });
+    expect(plan).toHaveLength(5);
+    expect(plan[0].date).toBe('2026-12-28');
+    expect(plan[4].date).toBe('2027-01-01');
+    expect(plan[0].topic).toContain('【新手接幼猫存活指南 · 第1期】');
+
+    const beforeLen = useStudioStore.getState().schedule.length;
+    const created = useStudioStore.getState().createSeriesSchedule({
+      seriesTitle: '冬季泌尿道避坑',
+      episodes: 3,
+      startDateIso: '2026-12-28',
+      platform: 'xiaohongshu',
+    });
+    expect(created).toBe(3);
+    expect(useStudioStore.getState().schedule.length).toBe(beforeLen + 3);
   });
 });

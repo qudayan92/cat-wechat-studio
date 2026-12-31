@@ -20,11 +20,14 @@ export interface WechatDraftResponse {
   ok: boolean;
   dryRun?: boolean;
   mediaId?: string;
+  uploadedInlineImages?: number;
   error?: string;
   checks?: {
     titleLength: number;
     digestLength: number;
     contentBytes: number;
+    cleanContentBytes?: number;
+    inlineImageCount?: number;
     hasCoverImage: boolean;
   };
 }

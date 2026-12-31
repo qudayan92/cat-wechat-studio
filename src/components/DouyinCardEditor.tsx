@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  HardDriveDownload,
   Layers,
   Loader2,
   Plus,
@@ -38,6 +39,8 @@ export function DouyinCardEditor() {
 
   const [pane, setPane] = useState<EditorPane>('face');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [savingLocal, setSavingLocal] = useState(false);
+  const [cliStatus, setCliStatus] = useState<{ installed: boolean; bin: string | null; savedPath?: string } | null>(null);
 
   const meta = getDouyinPlayTypeMeta(douyinCard.playType);
   const validation = useMemo(() => validateDouyinCard(douyinCard), [douyinCard]);
@@ -60,6 +63,43 @@ export function DouyinCardEditor() {
     const filename = `${safeName}-兴趣卡H5.html`;
     triggerFileDownload(html, filename, 'text/html;charset=utf-8');
     showToast(`已导出可运行交互 H5：${filename}`);
+  };
+
+  const handleSaveH5LocalAndProbeCli = async () => {
+    if (savingLocal) return;
+    setSavingLocal(true);
+    try {
+      const html = buildDouyinCardHtml(douyinCard, accountName, coverImageUrl);
+      const safeName = (douyinCard.cardFace.hookTitle || 'douyin-interest-card')
+        .replace(/[\\/:*?"<>|\r\n]+/g, '_')
+        .slice(0, 36);
+      const filename = `${safeName}-兴趣卡H5.html`;
+      const [saveRes, cliRes] = await Promise.all([
+        fetch('/api/douyin/save-h5', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename, html }),
+        }).then((r) => r.json()),
+        fetch('/api/douyin/cli-status').then((r) => r.json()).catch(() => ({ installed: false, bin: null })),
+      ]);
+      if (!saveRes?.ok) {
+        throw new Error(saveRes?.error || '本地直写失败');
+      }
+      setCliStatus({
+        installed: Boolean(cliRes?.installed),
+        bin: cliRes?.bin || null,
+        savedPath: saveRes.filePath,
+      });
+      showToast(
+        cliRes?.installed
+          ? `已直写本地 H5 并检测到 CLI (${cliRes.bin})`
+          : `已直写本地 H5：data/douyin-cards/${saveRes.filename}`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '本地直写失败', true);
+    } finally {
+      setSavingLocal(false);
+    }
   };
 
   const handleAddOption = () => {
@@ -128,8 +168,37 @@ export function DouyinCardEditor() {
             <Code2 className="w-3 h-3" strokeWidth={1.85} />
             <span>导出交互 H5</span>
           </button>
+          <button
+            type="button"
+            disabled={savingLocal}
+            onClick={() => void handleSaveH5LocalAndProbeCli()}
+            title="将 H5 直接写入本地 data/douyin-cards 目录并探测抖音兴趣卡 CLI"
+            className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-zinc-200 hover:text-white disabled:opacity-50 whitespace-nowrap"
+          >
+            {savingLocal ? (
+              <Loader2 className="w-3 h-3 animate-spin" strokeWidth={1.8} />
+            ) : (
+              <HardDriveDownload className="w-3 h-3 text-emerald-300" strokeWidth={1.8} />
+            )}
+            <span>直写本地 & 探 CLI</span>
+          </button>
         </div>
       </div>
+
+      {cliStatus && (
+        <div className="px-3 py-2 rounded-xl bg-black/25 border border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className={cliStatus.installed ? 'text-emerald-300' : 'text-zinc-300'}>
+            {cliStatus.installed
+              ? `已检测到本机 CLI：${cliStatus.bin}`
+              : '未检测到本机抖音兴趣卡 CLI（可去「发布清单」复制安装引导）'}
+          </span>
+          {cliStatus.savedPath && (
+            <span className="font-mono text-[10px] text-zinc-400 truncate max-w-[260px]" title={cliStatus.savedPath}>
+              已保存：{cliStatus.savedPath}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 6 大官方猫宠玩法选择 */}
       <div className="space-y-2">

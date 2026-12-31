@@ -37,7 +37,8 @@ import {
 import { classifyModels, fetchModels } from '../lib/api';
 import { loadStorage, saveStorage, STORAGE_KEYS } from '../lib/storage';
 import { formatDateTime } from '../lib/text';
-import { formatCompactTokens, summarizeUsage } from '../lib/usage';
+import { triggerFileDownload } from '../lib/exporter';
+import { buildUsageCsv, formatCompactTokens, summarizeUsage, summarizeUsageByModel } from '../lib/usage';
 import { checkBackendHealth, verifyWechatCredentials, type BackendHealth } from '../lib/wechatApi';
 import {
   downloadWorkspaceJson,
@@ -523,8 +524,34 @@ function UsageSettingsSection() {
   const usageLastRefreshedAt = useStudioStore((s) => s.usageLastRefreshedAt);
   const refreshModelUsage = useStudioStore((s) => s.refreshModelUsage);
   const clearUsageRecords = useStudioStore((s) => s.clearUsageRecords);
+  const showToast = useStudioStore((s) => s.showToast);
+
+  const [dailyBudget, setDailyBudget] = useState<number>(() =>
+    loadStorage<number>(STORAGE_KEYS.USAGE_BUDGET, 0),
+  );
 
   const summary = useMemo(() => summarizeUsage(usageRecords), [usageRecords]);
+  const modelBreakdown = useMemo(() => summarizeUsageByModel(usageRecords), [usageRecords]);
+  const budgetPct = dailyBudget > 0 ? Math.min(100, Math.round((summary.todayCredits / dailyBudget) * 100)) : 0;
+  const budgetOver = dailyBudget > 0 && summary.todayCredits >= dailyBudget;
+  const budgetWarn = dailyBudget > 0 && !budgetOver && budgetPct >= 80;
+
+  const updateBudget = (next: number) => {
+    const clean = Math.max(0, Math.round(next));
+    setDailyBudget(clean);
+    saveStorage(STORAGE_KEYS.USAGE_BUDGET, clean);
+    showToast(clean > 0 ? `已设置每日积分预警上限：${clean} 积分` : '已取消每日积分预算限制');
+  };
+
+  const handleExportUsageCsv = () => {
+    if (usageRecords.length === 0) {
+      showToast('暂无模型调用记录可导出', true);
+      return;
+    }
+    const tag = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(buildUsageCsv(usageRecords), `模型消耗明细-${tag}.csv`, 'text/csv;charset=utf-8');
+    showToast(`已导出 ${usageRecords.length} 条模型消耗 CSV`);
+  };
 
   useEffect(() => {
     void refreshModelUsage(true);
@@ -543,13 +570,23 @@ function UsageSettingsSection() {
         </div>
         <div className="flex items-center gap-2">
           {usageRecords.length > 0 && (
-            <button
-              type="button"
-              onClick={clearUsageRecords}
-              className="studio-focus px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-red-300 hover:bg-white/[0.06] transition-colors"
-            >
-              清空记录
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleExportUsageCsv}
+                className="studio-focus glass-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs text-zinc-200 hover:text-white"
+              >
+                <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>导出 CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={clearUsageRecords}
+                className="studio-focus px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-red-300 hover:bg-white/[0.06] transition-colors"
+              >
+                清空记录
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -610,6 +647,96 @@ function UsageSettingsSection() {
           )}
         </div>
       </div>
+
+      {/* 每日积分预算预警条 */}
+      <div className="p-3.5 rounded-2xl glass-subcard space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-zinc-200">每日积分预算预警</span>
+            {dailyBudget > 0 && (
+              <span
+                className={`px-2 py-0.5 rounded-md font-mono text-[11px] tabular-nums ${
+                  budgetOver
+                    ? 'bg-red-500/20 text-red-200'
+                    : budgetWarn
+                      ? 'bg-amber-500/20 text-amber-200'
+                      : 'bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                {summary.todayCredits} / {dailyBudget} 积分 ({budgetPct}%)
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {[0, 100, 500, 2000].map((val) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => updateBudget(val)}
+                className={`studio-focus px-2 py-0.5 rounded-lg text-[11px] font-mono border transition-colors ${
+                  dailyBudget === val
+                    ? 'accent-chip-active font-medium'
+                    : 'bg-black/20 border-white/[0.08] text-zinc-400 hover:text-white'
+                }`}
+              >
+                {val === 0 ? '不限' : `${val}`}
+              </button>
+            ))}
+          </div>
+        </div>
+        {dailyBudget > 0 && (
+          <div className="w-full h-1.5 bg-black/35 rounded-full overflow-hidden border border-white/[0.06]">
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ${
+                budgetOver
+                  ? 'bg-red-400'
+                  : budgetWarn
+                    ? 'bg-amber-400'
+                    : 'bg-gradient-to-r from-[#F08A3C] to-emerald-400'
+              }`}
+              style={{ width: `${budgetPct}%` }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 按模型分类消耗分布 */}
+      {modelBreakdown.length > 0 && (
+        <div className="p-3.5 rounded-2xl glass-subcard space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-zinc-200">按模型消耗占比</span>
+            <span className="text-[11px] text-zinc-500">共 {modelBreakdown.length} 个模型</span>
+          </div>
+          <div className="space-y-2">
+            {modelBreakdown.map((m) => (
+              <div key={`${m.kind}-${m.model}`} className="space-y-1 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
+                        m.kind === 'image' ? 'bg-[#F08A3C]/15 text-[#FAD0AA]' : 'bg-white/[0.08] text-zinc-300'
+                      }`}
+                    >
+                      {m.kind === 'image' ? '图像' : '文本'}
+                    </span>
+                    <span className="font-mono text-zinc-200 truncate">{m.model}</span>
+                    <span className="text-zinc-500 font-mono shrink-0">({m.calls}次)</span>
+                  </div>
+                  <span className="font-mono text-zinc-300 tabular-nums shrink-0">
+                    {formatCompactTokens(m.totalTokens)} tok · ≈{m.estimatedCredits} 积分 ({m.sharePct}%)
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#F08A3C] to-[#FAD0AA]"
+                    style={{ width: `${Math.max(4, m.sharePct)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 最近调用明细 */}
       <div className="space-y-2 pt-1">

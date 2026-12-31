@@ -116,6 +116,66 @@ export function formatCompactTokens(tokens: number): string {
   return String(Math.round(tokens));
 }
 
+export interface ModelUsageBreakdown {
+  model: string;
+  kind: 'text' | 'image';
+  calls: number;
+  totalTokens: number;
+  estimatedCredits: number;
+  sharePct: number;
+}
+
+/** 按模型汇总调用次数、Token 与积分占比 */
+export function summarizeUsageByModel(records: UsageRecord[]): ModelUsageBreakdown[] {
+  if (records.length === 0) return [];
+  const map = new Map<string, { model: string; kind: 'text' | 'image'; calls: number; totalTokens: number; credits: number }>();
+  let totalCredits = 0;
+
+  for (const r of records) {
+    const key = `${r.kind}__${r.model}`;
+    const cur = map.get(key) || { model: r.model, kind: r.kind, calls: 0, totalTokens: 0, credits: 0 };
+    cur.calls += 1;
+    cur.totalTokens += r.totalTokens;
+    cur.credits += r.estimatedCredits;
+    totalCredits += r.estimatedCredits;
+    map.set(key, cur);
+  }
+
+  return [...map.values()]
+    .map((m) => ({
+      model: m.model,
+      kind: m.kind,
+      calls: m.calls,
+      totalTokens: m.totalTokens,
+      estimatedCredits: Number(m.credits.toFixed(2)),
+      sharePct: totalCredits > 0 ? Math.round((m.credits / totalCredits) * 100) : Math.round((m.calls / records.length) * 100),
+    }))
+    .sort((a, b) => b.estimatedCredits - a.estimatedCredits || b.totalTokens - a.totalTokens);
+}
+
+/** 导出模型调用消耗明细为 UTF-8 BOM CSV（适配 Excel 对账） */
+export function buildUsageCsv(records: UsageRecord[]): string {
+  const header = '时间,类型,模型,输入Token,输出Token,图像Token,总Token,估算积分,备注';
+  const esc = (v: string | number | undefined) => {
+    const s = String(v ?? '');
+    return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = records.map((r) =>
+    [
+      new Date(r.timestamp).toISOString(),
+      r.kind === 'image' ? '图像' : '文本',
+      esc(r.model),
+      r.promptTokens,
+      r.completionTokens,
+      r.imageTokens,
+      r.totalTokens,
+      r.estimatedCredits,
+      esc(r.detail || ''),
+    ].join(','),
+  );
+  return `\uFEFF${[header, ...rows].join('\n')}`;
+}
+
 /** 调用本地后端实时拉取 APIZ / OpenAI 兼容网关额度消耗 */
 export async function fetchGatewayQuota(opts: {
   endpoint?: string;

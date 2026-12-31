@@ -166,4 +166,25 @@ describe('local backend API server', () => {
       await new Promise<void>((resolve) => r2Server.close(() => resolve()));
     }
   });
+
+  it('reports inlineImageCount and cleanContentBytes during WeChat draft dryRun', async () => {
+    const htmlWithInline = `<p>正文</p><img src="data:image/png;base64,${'A'.repeat(4000)}" />`;
+    const res = await fetch(`${baseUrl}/api/wechat/draft`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '内联图体积评估测试',
+        author: '猫宠创作台',
+        digest: '测试摘要',
+        contentHtml: htmlWithInline,
+        coverImage: 'data:image/png;base64,abc',
+        dryRun: true,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.checks.inlineImageCount).toBe(1);
+    expect(json.checks.cleanContentBytes).toBeLessThan(json.checks.contentBytes);
+  });
 });

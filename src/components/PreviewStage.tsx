@@ -7,6 +7,7 @@ import {
   Download,
   FileCode2,
   FileText,
+  FolderArchive,
   ImageDown,
   Monitor,
   MoreHorizontal,
@@ -21,7 +22,7 @@ import { WechatPublishModal } from './WechatPublishModal';
 import { DEFAULT_ACCOUNT, THEME_KEYS, WECHAT_THEMES } from '../constants';
 import { copyRichHtml, copyText } from '../lib/clipboard';
 import { buildAiWorkshopPrompt } from '../lib/douyinCard';
-import { exportDraftHtml, exportDraftMarkdown, exportDraftText } from '../lib/exporter';
+import { exportDraftHtml, exportDraftMarkdown, exportDraftText, exportPublishBundleZip } from '../lib/exporter';
 import { domToMarkdown } from '../lib/htmlToMarkdown';
 import { computeReadingStats, exportDraftLongImage } from '../lib/longImageExporter';
 import { buildCopyHtml, IMG_TOKEN_PREFIX, renderBodyHtml, renderFooterHtml, renderSummaryHtml } from '../lib/markdown';
@@ -36,6 +37,8 @@ const THEME_SWATCH: Record<ThemeKey, string> = {
   minimal: '#E4E4E7',
   warm: '#F28B3C',
   emerald: '#10B981',
+  apricot: '#D99B66',
+  radio: '#4E7294',
 };
 
 export function PreviewStage() {
@@ -236,6 +239,22 @@ export function PreviewStage() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '长图渲染失败', true);
     }
+  };
+
+  const handleExportBundleZip = () => {
+    if (directEdit) syncBodyEditsToMarkdown();
+    const st = useStudioStore.getState();
+    const activeCat = st.activeCatId ? st.catProfiles.find((c) => c.id === st.activeCatId) || null : null;
+    const { filename, fileCount } = exportPublishBundleZip({
+      draft: st.draft,
+      account: displayAccount,
+      footerCta,
+      theme,
+      catProfile: activeCat,
+      resolveImage,
+    });
+    setExportMenuOpen(false);
+    showToast(`已打包下载 ${filename}（含 ${fileCount} 个文件）`);
   };
 
   useEffect(() => {
@@ -458,7 +477,15 @@ export function PreviewStage() {
             </button>
 
             {exportMenuOpen && (
-              <div className="modal-enter glass-popover absolute right-0 mt-2.5 w-52 rounded-2xl p-1.5 z-40 space-y-1">
+              <div className="modal-enter glass-popover absolute right-0 mt-2.5 w-56 rounded-2xl p-1.5 z-40 space-y-1">
+                <button
+                  type="button"
+                  onClick={handleExportBundleZip}
+                  className="studio-focus w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[#FAD0AA] font-medium hover:bg-white/[0.08] transition-colors text-left"
+                >
+                  <FolderArchive className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.8} />
+                  <span>打包全套发布包 (.zip)</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleExportLongImage}

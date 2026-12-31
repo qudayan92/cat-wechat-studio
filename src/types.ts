@@ -1,8 +1,9 @@
 import type { GeminiAspectRatio } from './lib/geminiImage';
+import type { NarrativeArcId } from './lib/narrativeArcs';
 import type { PlatformId } from './lib/platforms';
 
 export type Tone = 'science' | 'story' | 'roast';
-export type ThemeKey = 'minimal' | 'warm' | 'emerald';
+export type ThemeKey = 'minimal' | 'warm' | 'emerald' | 'apricot' | 'radio';
 export type WordCount = number;
 
 export interface ImagePrompt {
@@ -51,6 +52,20 @@ export interface CatProfile {
   visualPrompt: string;
 }
 
+export interface StyleSample {
+  id: string;
+  title: string;
+  excerpt: string;
+  createdAt: number;
+}
+
+export interface SponsoredBrief {
+  enabled: boolean;
+  brand: string;
+  sellingPoints: string;
+  cta?: string;
+}
+
 export interface GenerateParams {
   platform?: PlatformId;
   topic: string;
@@ -61,6 +76,16 @@ export interface GenerateParams {
   angle: string;
   /** 可选：出镜主角猫咪档案，自动注入正文细节与配图提示词 */
   catProfile?: CatProfile | null;
+  /** 可选：多猫家庭同台搭档猫咪列表（F05 多猫关系剧场） */
+  coCats?: CatProfile[];
+  /** 可选：黄金爆款叙事骨架（F06） */
+  narrativeArc?: NarrativeArcId;
+  /** 可选：个人历史爆款基因摘要（F12 数据飞轮反哺） */
+  winningFormulaNote?: string;
+  /** 可选：创作者个人真实文风样本（从源头降低 AI 味） */
+  styleSample?: StyleSample | null;
+  /** 可选：商单/软广自然植入配置 */
+  sponsoredBrief?: SponsoredBrief | null;
 }
 
 export interface PlatformToneOption {
@@ -165,7 +190,14 @@ export interface ScheduleItem {
   createdAt: number;
 }
 
-export type SnippetCategory = 'disclaimer' | 'cta' | 'quote' | 'profile';
+export type SnippetCategory =
+  | 'hook'
+  | 'warm_quote'
+  | 'roast_ammo'
+  | 'cta'
+  | 'quote'
+  | 'profile'
+  | 'disclaimer';
 
 export interface SnippetItem {
   id: string;

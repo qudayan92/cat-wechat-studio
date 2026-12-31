@@ -6,9 +6,23 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'zustand'],
-          'icons-vendor': ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('lucide-react')) return 'icons-vendor';
+            return 'react-vendor';
+          }
+          if (
+            id.includes('/lib/coverGenerator') ||
+            id.includes('/lib/coverAbTest') ||
+            id.includes('/lib/emotionCardGenerator') ||
+            id.includes('/lib/videoStoryboard') ||
+            id.includes('/lib/longImageExporter') ||
+            id.includes('/lib/zipBuilder') ||
+            id.includes('/lib/exporter') ||
+            id.includes('/lib/douyinCard')
+          ) {
+            return 'studio-media';
+          }
         },
       },
     },

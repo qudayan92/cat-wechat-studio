@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { estimateCredits, formatCompactTokens, parseGeminiUsageMetadata, summarizeUsage } from './usage';
+import {
+  buildUsageCsv,
+  estimateCredits,
+  formatCompactTokens,
+  parseGeminiUsageMetadata,
+  summarizeUsage,
+  summarizeUsageByModel,
+} from './usage';
 import { useStudioStore } from '../store/useStudioStore';
 
 describe('model usage metering & summary', () => {
@@ -84,5 +91,43 @@ describe('model usage metering & summary', () => {
 
     useStudioStore.getState().clearUsageRecords();
     expect(useStudioStore.getState().usageRecords).toHaveLength(0);
+  });
+
+  it('aggregates usage breakdown by model and builds UTF-8 CSV export', () => {
+    const records = [
+      {
+        id: 'm1',
+        timestamp: 1700000000000,
+        model: 'gemini-nano-banana-3',
+        kind: 'image' as const,
+        promptTokens: 100,
+        completionTokens: 0,
+        imageTokens: 1120,
+        totalTokens: 1220,
+        estimatedCredits: 22.95,
+        detail: '封面图',
+      },
+      {
+        id: 'm2',
+        timestamp: 1700000001000,
+        model: 'gpt-4o-mini',
+        kind: 'text' as const,
+        promptTokens: 500,
+        completionTokens: 1000,
+        imageTokens: 0,
+        totalTokens: 1500,
+        estimatedCredits: 5.61,
+        detail: '生成推文',
+      },
+    ];
+    const breakdown = summarizeUsageByModel(records);
+    expect(breakdown).toHaveLength(2);
+    expect(breakdown[0].model).toBe('gemini-nano-banana-3');
+    expect(breakdown[0].sharePct).toBe(80);
+
+    const csv = buildUsageCsv(records);
+    expect(csv).toContain('gemini-nano-banana-3');
+    expect(csv).toContain('gpt-4o-mini');
+    expect(csv).toContain('封面图');
   });
 });

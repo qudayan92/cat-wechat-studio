@@ -89,9 +89,35 @@ export const WECHAT_THEMES: Record<ThemeKey, WechatTheme> = {
     tagBg: '#DCF3EA',
     tagColor: '#0C5942',
   },
+  apricot: {
+    label: '暖杏手账',
+    accent: '#B86B35',
+    accentSoft: '#FDF8F2',
+    border: '#ECD9C6',
+    quoteBg: '#FAF3EA',
+    h2Bg: 'linear-gradient(90deg, #F7EBDD 0%, rgba(247,235,221,0) 100%)',
+    h2BorderLeft: '4px solid #B86B35',
+    text: '#332922',
+    muted: '#857365',
+    tagBg: '#F3E3D0',
+    tagColor: '#8F4E20',
+  },
+  radio: {
+    label: '深夜电台',
+    accent: '#3E5C76',
+    accentSoft: '#F4F7FA',
+    border: '#CBD7E3',
+    quoteBg: '#EEF3F8',
+    h2Bg: 'linear-gradient(90deg, #E6EEF6 0%, rgba(230,238,246,0) 100%)',
+    h2BorderLeft: '4px solid #3E5C76',
+    text: '#1D2833',
+    muted: '#607182',
+    tagBg: '#DCE7F2',
+    tagColor: '#2B455D',
+  },
 };
 
-export const THEME_KEYS: ThemeKey[] = ['minimal', 'warm', 'emerald'];
+export const THEME_KEYS: ThemeKey[] = ['minimal', 'warm', 'emerald', 'apricot', 'radio'];
 
 export const DEFAULT_CHECKLIST: ChecklistItem[] = [
   { id: 'c1', text: '标题核对：前13字含核心痛点/情绪词，无违禁极限词', done: false },
@@ -148,6 +174,24 @@ export const CHAT_TIMEOUT_MS = 120_000;
 export const IMAGE_TIMEOUT_MS = 320_000;
 
 export const DEFAULT_SNIPPETS: import('./types').SnippetItem[] = [
+  {
+    id: 'snp_hook_door',
+    title: '下班推门黄金3秒钩子',
+    category: 'hook',
+    content: '推开家门那一刻，听见玄关传来小爪子哒哒哒跑过来的声音，成年人在外面受了一整天的委屈好像瞬间就被按下了静音键。',
+  },
+  {
+    id: 'snp_warm_lifetime',
+    title: '十几年陪伴催泪金句',
+    category: 'warm_quote',
+    content: '> 我们有工作、有社交、有很大很大的世界；可对小猫来说，它的全世界只有这几十平米的房间，和每天等门锁拧动的那一声轻响。',
+  },
+  {
+    id: 'snp_roast_contrast',
+    title: '养猫滤镜碎裂槽点段',
+    category: 'roast_ammo',
+    content: '别信朋友圈晒猫的岁月静好——镜头外全是粘毛滚筒、凌晨三点精准踩胸口的百米跑酷，以及刚铲完猫砂就当面拉臭臭的嚣张眼神。',
+  },
   {
     id: 'snp_disclaimer',
     title: '科普免责声明',

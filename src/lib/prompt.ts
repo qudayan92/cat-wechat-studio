@@ -1,4 +1,5 @@
 import { TONE_META } from '../constants';
+import { getNarrativeArcMeta } from './narrativeArcs';
 import { DEFAULT_PLATFORM, getPlatformSpec, type PlatformId } from './platforms';
 import type { GenerateParams } from '../types';
 
@@ -36,9 +37,29 @@ export function buildMasterPrompt(params: GenerateParams): string {
 
   const toneDesc = params.toneLabel ? `${params.toneLabel}（${meta.name}）` : meta.name;
   const cat = params.catProfile;
+  const coCats = (params.coCats || []).filter((c) => c.id !== cat?.id);
   const catLine = cat
     ? `\n【出镜主角猫咪】：${cat.name}（${cat.breed}，${cat.age}，性格：${cat.personality}；请自然融入真实第一人称养猫细节，配图提示词请保持主角外观：${cat.visualPrompt}）`
     : '';
+  const coCatLine =
+    cat && coCats.length > 0
+      ? `\n【多猫家庭同台剧场】：同屋搭档猫咪为 ${coCats
+          .map((c) => `「${c.name}」（${c.breed}，${c.age}，性格：${c.personality}，外观：${c.visualPrompt}）`)
+          .join('、')}；请在正文中自然写出多猫争宠、老带新或性格反差对手戏，首张配图提示词请体现双猫/多猫同框互动。`
+      : '';
+  const arcMeta = getNarrativeArcMeta(params.narrativeArc);
+  const arcLine = arcMeta.promptDirective ? `\n${arcMeta.promptDirective}` : '';
+  const formulaLine = params.winningFormulaNote?.trim()
+    ? `\n【个人账号历史爆款基因参考】：${params.winningFormulaNote.trim()}`
+    : '';
+  const styleLine = params.styleSample
+    ? `\n【个人真实文风参考（严格模仿该样本的口语节奏、断句习惯与真实口癖，禁止 AI 腔）】：\n"""\n${params.styleSample.excerpt.slice(0, 420)}\n"""`
+    : '';
+  const ad = params.sponsoredBrief;
+  const sponsorLine =
+    ad?.enabled && ad.brand.trim()
+      ? `\n【商单自然植入要求】：合作品牌/产品「${ad.brand.trim()}」；核心卖点：${ad.sellingPoints.trim() || '结合真实养猫痛点自然带出'}；${ad.cta?.trim() ? `引导动作：${ad.cta.trim()}；` : ''}要求以真实使用场景切入、客观克制不生硬，严禁使用“全网第一”“100%根治”等广告法极限词。`
+      : '';
 
   return `你是一位资深猫宠垂类全平台内容主编。请围绕以下参数，为我创作一篇可直接发布在【${spec.name}】的内容全案：
 
@@ -46,7 +67,7 @@ export function buildMasterPrompt(params: GenerateParams): string {
 【核心选题】：${topic}
 【目标调性】：${toneDesc}
 【切入角度】：${angle}
-【目标字数】：${params.wordCount}字左右${catLine}
+【目标字数】：${params.wordCount}字左右${catLine}${coCatLine}${arcLine}${formulaLine}${styleLine}${sponsorLine}
 
 请严格按以下结构输出：
 1. **3个备选标题**（适配${spec.name}，单条不超过${spec.titleMaxLen}字）

@@ -1,25 +1,35 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  BookMarked,
   CalendarDays,
   CalendarPlus,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Circle,
+  Download,
+  ExternalLink,
   FileCheck2,
   Flame,
+  Layers,
   Loader2,
+  ListOrdered,
+  MessageSquareQuote,
   Plus,
+  Radio,
   RefreshCw,
   Scissors,
   Trash2,
   TrendingUp,
+  Upload,
 } from 'lucide-react';
 import { CHAT_TIMEOUT_MS, TONE_META, TONES } from '../constants';
-import { computeReviewAnalytics } from '../lib/analytics';
-import { chatCurateHotspots, isApiReady } from '../lib/api';
+import { buildReviewCsv, buildReviewTrend, computeReviewAnalytics, parseReviewCsv } from '../lib/analytics';
+import { chatCurateHotspots, chatDeepDiveEmotionAngles, isApiReady } from '../lib/api';
+import { buildLocalEmotionAngles, mapAiEmotionAnglesToPlans, type EmotionAnglePlan } from '../lib/emotionAngles';
+import { triggerFileDownload } from '../lib/exporter';
 import {
   addDaysIso,
   curateLocalHotspotsForPlatform,
@@ -31,6 +41,7 @@ import {
   parseDateIso,
   type HotspotSuggestion,
 } from '../lib/hotspots';
+import { fetchLiveHotspotsApi, type LiveHotspotsResponse } from '../lib/liveHotspotsApi';
 import { getPlatformSpec, PLATFORMS, type PlatformId } from '../lib/platforms';
 import { useStudioStore } from '../store/useStudioStore';
 import type { ScheduleItem, ScheduleStatus, Tone } from '../types';
@@ -71,13 +82,17 @@ export function PlannerTab() {
   const setPlatform = useStudioStore((s) => s.setPlatform);
   const setTone = useStudioStore((s) => s.setTone);
   const setTopic = useStudioStore((s) => s.setTopic);
+  const setAngle = useStudioStore((s) => s.setAngle);
   const setActiveSubTab = useStudioStore((s) => s.setActiveSubTab);
   const addScheduleItem = useStudioStore((s) => s.addScheduleItem);
   const updateScheduleStatus = useStudioStore((s) => s.updateScheduleStatus);
   const updateScheduleMetrics = useStudioStore((s) => s.updateScheduleMetrics);
+  const importReviewMetricsBatch = useStudioStore((s) => s.importReviewMetricsBatch);
   const deleteScheduleItem = useStudioStore((s) => s.deleteScheduleItem);
   const fillWeekSchedule = useStudioStore((s) => s.fillWeekSchedule);
+  const createSeriesSchedule = useStudioStore((s) => s.createSeriesSchedule);
   const startWritingFromSchedule = useStudioStore((s) => s.startWritingFromSchedule);
+  const addSnippet = useStudioStore((s) => s.addSnippet);
   const recordModelUsage = useStudioStore((s) => s.recordModelUsage);
   const showToast = useStudioStore((s) => s.showToast);
 
@@ -95,12 +110,66 @@ export function PlannerTab() {
   const [localBatchSeed, setLocalBatchSeed] = useState(0);
   const [onlyCurrentPlatform, setOnlyCurrentPlatform] = useState(false);
 
+  // 猫宠垂类实时爆款自动抓取状态
+  const [liveData, setLiveData] = useState<LiveHotspotsResponse | null>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveFilter, setLiveFilter] = useState<'all' | 'surging' | 'warm' | 'roast' | 'insight'>('all');
+  const [expandedLiveId, setExpandedLiveId] = useState<string | null>(null);
+  const [aiAnglesMap, setAiAnglesMap] = useState<Record<string, EmotionAnglePlan[]>>({});
+  const [aiDivingId, setAiDivingId] = useState<string | null>(null);
+
+  const loadLiveHotspots = useCallback(
+    async (force = false) => {
+      setLiveLoading(true);
+      setLiveError(null);
+      try {
+        const res = await fetchLiveHotspotsApi(force);
+        setLiveData(res);
+        if (force) {
+          showToast(
+            res.staleFallback
+              ? `上游短暂限流，已保留 ${res.items.length} 条最新猫宠爆款缓存`
+              : `已实时抓取 ${res.items.length} 条猫宠垂类实时爆款`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '实时抓取失败';
+        setLiveError(msg);
+        if (force) showToast(msg, true);
+      } finally {
+        setLiveLoading(false);
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    if (mode === 'radar' && !liveData && !liveLoading && !liveError) {
+      void loadLiveHotspots(false);
+    }
+  }, [liveData, liveError, liveLoading, loadLiveHotspots, mode]);
+
+  const displayedLiveItems = useMemo(() => {
+    const list = liveData?.items || [];
+    if (liveFilter === 'all') return list;
+    if (liveFilter === 'surging') return list.filter((it) => Boolean(it.isSurging));
+    return list.filter((it) => it.emotion === liveFilter);
+  }, [liveData, liveFilter]);
+
   // 手动新增排期表单
   const [showAddForm, setShowAddForm] = useState(false);
   const [newDate, setNewDate] = useState(todayIso);
   const [newTopic, setNewTopic] = useState('');
   const [newPlatform, setNewPlatform] = useState<PlatformId>(platform);
   const [newTone, setNewTone] = useState<Tone>('science');
+
+  // 专题连载策划表单
+  const [showSeriesForm, setShowSeriesForm] = useState(false);
+  const [seriesTitle, setSeriesTitle] = useState('');
+  const [seriesEpisodes, setSeriesEpisodes] = useState<3 | 5 | 7>(5);
+  const [seriesStartDate, setSeriesStartDate] = useState(todayIso);
+  const [seriesPlatform, setSeriesPlatform] = useState<PlatformId>(platform);
 
   // 数据复盘内联录入表单
   const [editingMetricsId, setEditingMetricsId] = useState<string | null>(null);
@@ -113,6 +182,34 @@ export function PlannerTab() {
   const [mNote, setMNote] = useState('');
 
   const reviewAnalytics = useMemo(() => computeReviewAnalytics(schedule), [schedule]);
+  const reviewTrend = useMemo(() => buildReviewTrend(schedule), [schedule]);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportCsv = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rows = parseReviewCsv(String(reader.result || ''));
+      if (rows.length === 0) {
+        showToast('未解析到有效 CSV 行，请确认包含「日期/选题/阅读」表头', true);
+        return;
+      }
+      importReviewMetricsBatch(rows);
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+
+  const handleExportCsv = () => {
+    if (reviewAnalytics.trackedCount === 0) {
+      showToast('暂无已录入复盘数据可导出', true);
+      return;
+    }
+    const csv = buildReviewCsv(schedule);
+    triggerFileDownload(csv, `猫宠数据复盘-${todayIso}.csv`, 'text/csv;charset=utf-8');
+    showToast(`已导出 ${reviewAnalytics.trackedCount} 条复盘 CSV`);
+  };
   const sortedReviewItems = useMemo(() => {
     const rank = (s: ScheduleStatus) => (s === 'published' ? 0 : s === 'drafted' ? 1 : 2);
     return [...schedule].sort(
@@ -255,6 +352,46 @@ export function PlannerTab() {
     showToast(`已带入【${getPlatformSpec(item.platform).shortName}】选题，可直接生成`);
   };
 
+  const handleComposeFromAngle = (plan: EmotionAnglePlan) => {
+    setPlatform(plan.platform);
+    setTone(plan.tone);
+    setTopic(plan.headline);
+    setAngle(plan.angleBrief);
+    setActiveSubTab('compose');
+    showToast(`已带入「${plan.label}」情绪钩子与写作角度，可直接生成`);
+  };
+
+  const handleAiDeepDiveAngles = async (item: LiveHotspotsResponse['items'][number]) => {
+    if (aiDivingId) return;
+    if (!isApiReady(api)) {
+      showToast('当前未配置文本 API，已使用本地猫宠情绪引擎拆解 3 套方案');
+      return;
+    }
+    setAiDivingId(item.id);
+    try {
+      const raw = await chatDeepDiveEmotionAngles(api, item.rawTitle || item.topic, item.source, {
+        timeoutMs: CHAT_TIMEOUT_MS,
+        onUsage: (u) =>
+          recordModelUsage({
+            model: u.model,
+            kind: 'text',
+            promptTokens: u.promptTokens,
+            completionTokens: u.completionTokens,
+            imageTokens: 0,
+            totalTokens: u.totalTokens,
+            detail: `情绪深挖 · ${item.source}`,
+          }),
+      });
+      const plans = mapAiEmotionAnglesToPlans(item.id, raw);
+      setAiAnglesMap((prev) => ({ ...prev, [item.id]: plans }));
+      showToast('AI 已结合养猫心理完成 3 套情绪切入深挖');
+    } catch (err) {
+      showToast(`AI 拆解失败，保留本地情绪方案：${err instanceof Error ? err.message : String(err)}`, true);
+    } finally {
+      setAiDivingId(null);
+    }
+  };
+
   const handleQuickAddToSchedule = (item: HotspotSuggestion) => {
     // 优先排到今天，如果今天已有则顺延到下一个空日
     let targetDate = todayIso;
@@ -287,6 +424,20 @@ export function PlannerTab() {
     });
     setNewTopic('');
     setShowAddForm(false);
+  };
+
+  const handleSeriesSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const count = createSeriesSchedule({
+      seriesTitle,
+      episodes: seriesEpisodes,
+      startDateIso: seriesStartDate || todayIso,
+      platform: seriesPlatform,
+    });
+    if (count > 0) {
+      setSeriesTitle('');
+      setShowSeriesForm(false);
+    }
   };
 
   const shiftRange = (dir: -1 | 1) => {
@@ -408,6 +559,309 @@ export function PlannerTab() {
       {/* ==================== 视图 1：热点雷达 ==================== */}
       {mode === 'radar' && (
         <div key="radar" className="space-y-5 panel-enter">
+          {/* 猫宠垂类实时爆款自动抓取区（聚焦情绪价值：治愈温度 / 真实槽点 / 养猫痛点） */}
+          <div className="p-4 rounded-2xl glass-subcard space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Radio className={`w-3.5 h-3.5 ${liveLoading ? 'text-[#F08A3C] animate-pulse' : 'text-emerald-400'}`} strokeWidth={1.85} />
+                <span className="text-xs font-semibold text-zinc-100">猫宠实时爆款雷达（强关联情绪与槽点）</span>
+                {liveData && (
+                  <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                    更新于 {new Date(liveData.fetchedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={liveLoading}
+                onClick={() => void loadLiveHotspots(true)}
+                className="studio-focus micro-press glass-cta-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3 h-3 ${liveLoading ? 'animate-spin' : ''}`} strokeWidth={1.85} />
+                <span>{liveLoading ? '抓取中…' : '刷新猫宠爆款'}</span>
+              </button>
+            </div>
+
+            {/* 情绪维度过滤 + 数据源状态 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['all', 'surging', 'warm', 'roast', 'insight'] as const).map((key) => {
+                  const active = liveFilter === key;
+                  const allItems = liveData?.items || [];
+                  const count =
+                    key === 'all'
+                      ? allItems.length
+                      : key === 'surging'
+                        ? allItems.filter((i) => Boolean(i.isSurging)).length
+                        : allItems.filter((i) => i.emotion === key).length;
+                  const label =
+                    key === 'all'
+                      ? '全部猫宠爆款'
+                      : key === 'surging'
+                        ? '飙升新热'
+                        : key === 'warm'
+                          ? '治愈温度'
+                          : key === 'roast'
+                            ? '真实槽点'
+                            : '养猫痛点';
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setLiveFilter(key)}
+                      className={`studio-focus px-2.5 py-0.5 rounded-lg border transition-colors whitespace-nowrap ${
+                        active ? 'accent-chip-active font-medium' : 'bg-black/20 border-white/[0.08] text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {liveData && liveData.sources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                  {liveData.sources.map((src) => (
+                    <span
+                      key={src.name}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/20 ${
+                        src.ok ? 'text-zinc-300' : 'text-zinc-600'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${src.ok ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
+                      <span>{src.name}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {liveError && (
+              <p className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/20 rounded-xl px-3 py-2">
+                实时抓取异常：{liveError}（可点击右上角重试，下方当季与常青爆款仍可正常使用）
+              </p>
+            )}
+
+            {liveLoading && !liveData ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin text-[#F08A3C]" strokeWidth={1.8} />
+                <span>正在实时抓取 B站喵星人热榜、动物圈与猫宠情绪议题…</span>
+              </div>
+            ) : displayedLiveItems.length === 0 ? (
+              <p className="text-xs text-zinc-500 py-5 text-center">
+                该情绪维度下暂无实时词条，可切换「全部猫宠爆款」或点击「刷新猫宠爆款」。
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+                {displayedLiveItems.map((item) => {
+                  const pSpec = getPlatformSpec(item.platform);
+                  const emotionBadgeClass =
+                    item.emotion === 'warm'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : item.emotion === 'roast'
+                        ? 'bg-[#F08A3C]/18 text-[#FAD0AA]'
+                        : 'bg-sky-500/15 text-sky-300';
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-3 rounded-xl bg-black/25 border border-white/[0.08] hover:border-white/[0.15] transition-colors space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-zinc-100 leading-relaxed">{item.topic}</p>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {item.isSurging && (
+                            <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-rose-500/18 text-rose-200 border border-rose-400/25 whitespace-nowrap">
+                              {item.heatDeltaText || '新晋飙升'}
+                            </span>
+                          )}
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] whitespace-nowrap ${emotionBadgeClass}`}>
+                            {item.emotionLabel} · {item.heatText}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 leading-snug">{item.reason}</p>
+                      {item.resonanceKeywords && item.resonanceKeywords.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {item.resonanceKeywords.map((kw) => (
+                            <button
+                              key={kw}
+                              type="button"
+                              onClick={() => {
+                                setPlatform(item.platform);
+                                setTone(item.tone);
+                                setTopic(item.topic);
+                                setAngle(`紧扣共鸣痛点「${kw}」，用真实养猫细节提供情绪价值与反差槽点`);
+                                setActiveSubTab('compose');
+                                showToast(`已带入共鸣点 ${kw} 直达创作台`);
+                              }}
+                              className="studio-focus px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.07] text-[10px] text-[#FAD0AA] transition-colors"
+                            >
+                              {kw}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-0.5">
+                        <div className="flex items-center gap-1.5 text-zinc-400">
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.07] text-zinc-200">{item.source}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-300">{pSpec.shortName}</span>
+                          {item.url && (
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-sky-300 hover:text-sky-200"
+                            >
+                              <span>看原爆款</span>
+                              <ExternalLink className="w-2.5 h-2.5" strokeWidth={1.8} />
+                            </a>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedLiveId((prev) => (prev === item.id ? null : item.id))}
+                            className={`studio-focus micro-press inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors ${
+                              expandedLiveId === item.id
+                                ? 'accent-chip-active font-medium'
+                                : 'glass-btn text-zinc-200 hover:text-white'
+                            }`}
+                          >
+                            <Layers className="w-3 h-3" strokeWidth={1.75} />
+                            <span>{expandedLiveId === item.id ? '收起情绪拆解' : '一鱼三吃'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAddToSchedule(item)}
+                            className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-zinc-200 hover:text-white"
+                          >
+                            <CalendarPlus className="w-3 h-3" strokeWidth={1.75} />
+                            <span>加入排期</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleComposeDirectly(item)}
+                            className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[#FAD0AA] hover:text-white"
+                          >
+                            <span>去创作</span>
+                            <ArrowRight className="w-3 h-3" strokeWidth={1.75} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {expandedLiveId === item.id && (
+                        <div className="mt-2 pt-2.5 border-t border-white/[0.08] space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-zinc-300 font-medium inline-flex items-center gap-1.5">
+                              <MessageSquareQuote className="w-3.5 h-3.5 text-[#F08A3C]" strokeWidth={1.75} />
+                              <span>3 套情绪切入方案（有温度 · 有槽点 · 戳心理）</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={aiDivingId === item.id}
+                              onClick={() => void handleAiDeepDiveAngles(item)}
+                              className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] text-[#FAD0AA] hover:text-white disabled:opacity-50"
+                            >
+                              {aiDivingId === item.id ? (
+                                <Loader2 className="w-2.5 h-2.5 animate-spin" strokeWidth={1.8} />
+                              ) : (
+                                <RefreshCw className="w-2.5 h-2.5" strokeWidth={1.8} />
+                              )}
+                              <span>{aiDivingId === item.id ? 'AI 深挖中…' : 'AI 定制深挖'}</span>
+                            </button>
+                          </div>
+
+                          <div className="space-y-2">
+                            {(aiAnglesMap[item.id] || buildLocalEmotionAngles(item)).map((plan) => {
+                              const planPlatformSpec = getPlatformSpec(plan.platform);
+                              const planBadge =
+                                plan.emotion === 'warm'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : plan.emotion === 'roast'
+                                    ? 'bg-[#F08A3C]/18 text-[#FAD0AA]'
+                                    : 'bg-sky-500/15 text-sky-300';
+                              return (
+                                <div
+                                  key={plan.id}
+                                  className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-1.5"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <p className="text-xs font-medium text-zinc-100 leading-snug">{plan.headline}</p>
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 whitespace-nowrap ${planBadge}`}>
+                                      {plan.label} · {planPlatformSpec.shortName}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-zinc-300 leading-relaxed">
+                                    <span className="text-zinc-500">开篇钩子：</span>
+                                    {plan.hook}
+                                  </p>
+                                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                    <span className="text-zinc-500">心理洞察：</span>
+                                    {plan.psychology}
+                                  </p>
+                                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                    <span className="text-zinc-500">评论区问句：</span>
+                                    {plan.commentPrompt}
+                                  </p>
+                                  <div className="flex items-center justify-end gap-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        addSnippet(
+                                          `${plan.label}钩子 · ${plan.headline.slice(0, 10)}`,
+                                          plan.emotion === 'roast'
+                                            ? 'roast_ammo'
+                                            : plan.emotion === 'warm'
+                                              ? 'warm_quote'
+                                              : 'hook',
+                                          plan.hook,
+                                        )
+                                      }
+                                      className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-300 hover:text-white"
+                                    >
+                                      <BookMarked className="w-3 h-3" strokeWidth={1.75} />
+                                      <span>收进弹药库</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleQuickAddToSchedule({
+                                          id: plan.id,
+                                          topic: plan.headline,
+                                          platform: plan.platform,
+                                          tone: plan.tone,
+                                          tag: plan.label,
+                                          reason: plan.psychology,
+                                        })
+                                      }
+                                      className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-300 hover:text-white"
+                                    >
+                                      <CalendarPlus className="w-3 h-3" strokeWidth={1.75} />
+                                      <span>加入排期</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleComposeFromAngle(plan)}
+                                      className="studio-focus micro-press glass-cta-primary inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium"
+                                    >
+                                      <span>带此角度去创作</span>
+                                      <ArrowRight className="w-3 h-3" strokeWidth={1.75} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* 粘贴爆款文案一键拆选题 */}
           <div className="p-4 rounded-2xl glass-subcard space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -623,7 +1077,25 @@ export function PlannerTab() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setShowAddForm((v) => !v)}
+                onClick={() => {
+                  setShowSeriesForm((v) => !v);
+                  setShowAddForm(false);
+                }}
+                className={`studio-focus micro-press whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                  showSeriesForm
+                    ? 'accent-chip-active font-medium'
+                    : 'glass-btn text-[#FAD0AA] hover:text-white border-transparent'
+                }`}
+              >
+                <ListOrdered className="w-3.5 h-3.5" strokeWidth={1.8} />
+                <span>专题连载</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddForm((v) => !v);
+                  setShowSeriesForm(false);
+                }}
                 className="studio-focus micro-press whitespace-nowrap glass-btn inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 hover:text-white"
               >
                 <Plus className="w-3.5 h-3.5" strokeWidth={1.8} />
@@ -651,6 +1123,63 @@ export function PlannerTab() {
               <span className="text-emerald-300">已发布 {counts.published}</span>
             </div>
           </div>
+
+          {/* 专题连载一键排期表单 */}
+          {showSeriesForm && (
+            <form onSubmit={handleSeriesSubmit} className="p-3.5 rounded-2xl glass-subcard space-y-2.5 panel-enter">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-zinc-100">专题连载一键策划（连续排入日历）</span>
+                <span className="text-[11px] text-zinc-500">自动分配科普 / 故事 / 吐槽连载弧线</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="date"
+                  aria-label="连载起始日期"
+                  value={seriesStartDate}
+                  onChange={(e) => setSeriesStartDate(e.target.value)}
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-xl text-xs font-mono text-zinc-100"
+                />
+                <select
+                  aria-label="连载目标平台"
+                  value={seriesPlatform}
+                  onChange={(e) => setSeriesPlatform(e.target.value as PlatformId)}
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-xl text-xs text-zinc-100"
+                >
+                  {PLATFORMS.map((p) => (
+                    <option key={p.id} value={p.id} className="bg-[#16171E]">
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="连载期数"
+                  value={seriesEpisodes}
+                  onChange={(e) => setSeriesEpisodes(Number(e.target.value) as 3 | 5 | 7)}
+                  className="studio-focus glass-input px-2.5 py-1.5 rounded-xl text-xs text-zinc-100"
+                >
+                  <option value={3} className="bg-[#16171E]">3 期短专题</option>
+                  <option value={5} className="bg-[#16171E]">5 期标准合集</option>
+                  <option value={7} className="bg-[#16171E]">7 期周更连载</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  aria-label="专题连载名称"
+                  value={seriesTitle}
+                  onChange={(e) => setSeriesTitle(e.target.value)}
+                  placeholder="输入专题名称，例如：新手接幼猫存活指南 / 冬季泌尿道避坑合集"
+                  className="studio-focus glass-input flex-1 px-3 py-2 rounded-xl text-xs text-white placeholder:text-zinc-500"
+                />
+                <button
+                  type="submit"
+                  className="studio-focus micro-press glass-cta-primary px-4 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0"
+                >
+                  生成连载排期
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* 手动新增排期表单 */}
           {showAddForm && (
@@ -838,6 +1367,36 @@ export function PlannerTab() {
       {mode === 'review' && (
         <div key="review" className="space-y-5 panel-enter">
           {/* 4 项核心 KPI 卡片 */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-300">发布表现总览</span>
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                aria-label="导入复盘 CSV 文件"
+                className="hidden"
+                onChange={handleImportCsv}
+              />
+              <button
+                type="button"
+                onClick={() => csvInputRef.current?.click()}
+                className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-zinc-200 hover:text-white whitespace-nowrap"
+              >
+                <Upload className="w-3 h-3 text-[#F08A3C]" strokeWidth={1.8} />
+                <span>导入 CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="studio-focus micro-press glass-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] text-zinc-200 hover:text-white whitespace-nowrap"
+              >
+                <Download className="w-3 h-3" strokeWidth={1.8} />
+                <span>导出 CSV</span>
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="p-3.5 rounded-2xl glass-subcard space-y-1">
               <div className="text-[11px] text-zinc-400">累计总阅读</div>
@@ -873,6 +1432,37 @@ export function PlannerTab() {
               <div className="text-[10px] text-zinc-500">已录入稿件汇总</div>
             </div>
           </div>
+
+          {/* 阅读量趋势柱状图（按发布日期聚合） */}
+          {reviewTrend.length > 0 && (
+            <div className="p-4 rounded-2xl glass-subcard space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-zinc-200">近期阅读与涨粉趋势</span>
+                <span className="text-[11px] text-zinc-500 font-mono">最近 {reviewTrend.length} 个发布日</span>
+              </div>
+              <div className="flex items-end gap-2 h-24 pt-2">
+                {(() => {
+                  const maxV = Math.max(1, ...reviewTrend.map((p) => p.views));
+                  return reviewTrend.map((pt) => {
+                    const pct = Math.max(10, Math.round((pt.views / maxV) * 100));
+                    return (
+                      <div key={pt.date} className="flex-1 min-w-0 flex flex-col items-center gap-1 h-full justify-end">
+                        <span className="text-[10px] font-mono text-zinc-400 tabular-nums truncate max-w-full">
+                          {pt.views >= 1000 ? `${(pt.views / 1000).toFixed(1)}k` : pt.views}
+                        </span>
+                        <div
+                          title={`${pt.date} · 阅读 ${pt.views} · 互动 ${pt.engagements} · 涨粉 +${pt.followers}`}
+                          className="w-full max-w-[34px] rounded-t-lg bg-gradient-to-t from-[#F08A3C]/70 to-[#FAD0AA]"
+                          style={{ height: `${pct}%` }}
+                        />
+                        <span className="text-[10px] font-mono text-zinc-500 tabular-nums">{pt.date.slice(5)}</span>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+          )}
 
           {/* 高转化「平台 × 调性」洞察 */}
           <div className="p-4 rounded-2xl glass-subcard space-y-3">
@@ -1023,7 +1613,7 @@ export function PlannerTab() {
                           onSubmit={(e) => handleSaveMetrics(e, item.id)}
                           className="pt-2.5 hairline-t space-y-2.5 panel-enter"
                         >
-                          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                          <div className="grid grid-cols-3 gap-2">
                             <label className="space-y-1 block">
                               <span className="text-[10px] text-zinc-400 block">阅读/曝光</span>
                               <input

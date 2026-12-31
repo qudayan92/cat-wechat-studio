@@ -3,8 +3,9 @@ import type { Draft, WechatTheme } from '../types';
 import { formatDate } from './text';
 
 export interface ArticleBlock {
-  type: 'h2' | 'h3' | 'quote' | 'bullet' | 'paragraph';
+  type: 'h2' | 'h3' | 'quote' | 'bullet' | 'paragraph' | 'table';
   text: string;
+  rows?: string[][];
 }
 
 export interface ReadingStats {
@@ -32,14 +33,42 @@ function stripInlineMd(text: string): string {
     .trim();
 }
 
-/** 将 Markdown 正文解析为适合长图排版的语义块 */
+/** 将 Markdown 正文解析为适合长图排版的语义块（原生支持 Markdown 管道表格） */
 export function parseArticleBlocks(article: string): ArticleBlock[] {
   const lines = (article || '').replace(/\r\n/g, '\n').split('\n');
   const blocks: ArticleBlock[] = [];
+  let tableBuf: string[] = [];
+
+  const flushTable = () => {
+    if (tableBuf.length === 0) return;
+    const rows = tableBuf
+      .filter((r) => !/^\|[\s:-]+(?:\|[\s:-]+)*\|$/.test(r))
+      .map((r) =>
+        r
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => stripInlineMd(c)),
+      )
+      .filter((cells) => cells.length > 0);
+    if (rows.length > 0) {
+      blocks.push({ type: 'table', text: rows[0].join(' | '), rows });
+    }
+    tableBuf = [];
+  };
 
   for (const raw of lines) {
     const trimmed = raw.trim();
-    if (!trimmed || trimmed === '---' || /^!\[.*?\]\(.*?\)$/.test(trimmed)) continue;
+    if (!trimmed || trimmed === '---' || /^!\[.*?\]\(.*?\)$/.test(trimmed)) {
+      flushTable();
+      continue;
+    }
+
+    if (/^\|.+\|$/.test(trimmed)) {
+      tableBuf.push(trimmed);
+      continue;
+    }
+    flushTable();
 
     if (trimmed.startsWith('## ')) {
       const text = stripInlineMd(trimmed.slice(3));
@@ -58,6 +87,7 @@ export function parseArticleBlocks(article: string): ArticleBlock[] {
       if (text) blocks.push({ type: 'paragraph', text });
     }
   }
+  flushTable();
   return blocks;
 }
 
@@ -153,6 +183,9 @@ export function renderDraftLongImageDataUrl(args: {
       mctx.font = `400 21px ${FONT_STACK}`;
       return { ...b, lines: wrapTextLines(mctx, b.text, contentW - 28) };
     }
+    if (b.type === 'table') {
+      return { ...b, lines: [] };
+    }
     mctx.font = `400 21px ${FONT_STACK}`;
     return { ...b, lines: wrapTextLines(mctx, b.text, contentW) };
   });
@@ -171,6 +204,7 @@ export function renderDraftLongImageDataUrl(args: {
     else if (b.type === 'h3') y += 12 + b.lines.length * 32 + 16;
     else if (b.type === 'quote') y += b.lines.length * 32 + 30 + 20;
     else if (b.type === 'bullet') y += b.lines.length * 34 + 12;
+    else if (b.type === 'table' && b.rows) y += b.rows.length * 46 + 24;
     else y += b.lines.length * 35 + 18;
   }
   const footerBoxH = ctaLines.length * 28 + 64;
@@ -312,6 +346,31 @@ export function renderDraftLongImageDataUrl(args: {
         cursorY += 34;
       }
       cursorY += 10;
+    } else if (b.type === 'table' && b.rows && b.rows.length > 0) {
+      const colCount = Math.max(1, b.rows[0].length);
+      const colW = Math.floor(contentW / colCount);
+      const rowH = 44;
+      b.rows.forEach((cells, rIdx) => {
+        const ry = cursorY + rIdx * rowH;
+        ctx.fillStyle = rIdx === 0 ? theme.accentSoft : rIdx % 2 === 1 ? '#FFFFFF' : '#FAFAFA';
+        ctx.fillRect(contentX, ry, contentW, rowH);
+        ctx.strokeStyle = theme.border;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(contentX, ry, contentW, rowH);
+        for (let c = 0; c < colCount; c++) {
+          const cx = contentX + c * colW;
+          if (c > 0) {
+            ctx.beginPath();
+            ctx.moveTo(cx, ry);
+            ctx.lineTo(cx, ry + rowH);
+            ctx.stroke();
+          }
+          ctx.fillStyle = rIdx === 0 ? theme.accent : theme.text;
+          ctx.font = `${rIdx === 0 ? '700' : '400'} 17px ${FONT_STACK}`;
+          ctx.fillText(cells[c] || '', cx + 12, ry + 12, colW - 22);
+        }
+      });
+      cursorY += b.rows.length * rowH + 20;
     } else {
       ctx.fillStyle = theme.text;
       ctx.font = `400 21px ${FONT_STACK}`;

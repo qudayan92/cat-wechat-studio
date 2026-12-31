@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, EyeOff, Loader2, Send, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, Copy, Eye, EyeOff, History, Loader2, Send, ShieldCheck, X } from 'lucide-react';
 import { DEFAULT_ACCOUNT, WECHAT_THEMES } from '../constants';
+import { copyText } from '../lib/clipboard';
 import { buildCopyHtml, IMG_TOKEN_PREFIX } from '../lib/markdown';
 import { loadStorage, saveStorage, STORAGE_KEYS } from '../lib/storage';
+import { formatDateTime } from '../lib/text';
 import {
   checkBackendHealth,
   pushWechatDraft,
@@ -13,6 +15,15 @@ import {
 import { useStudioStore } from '../store/useStudioStore';
 
 const WECHAT_CREDS_KEY = STORAGE_KEYS.WECHAT_CREDS;
+
+interface WechatPushLogItem {
+  id: string;
+  title: string;
+  author: string;
+  dryRun: boolean;
+  mediaId: string;
+  pushedAt: number;
+}
 
 interface WechatPublishModalProps {
   open: boolean;
@@ -36,6 +47,18 @@ export function WechatPublishModal({ open, onClose }: WechatPublishModalProps) {
   const [verifying, setVerifying] = useState(false);
   const [pushing, setPushing] = useState<'dry' | 'real' | null>(null);
   const [status, setStatus] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [pushLogs, setPushLogs] = useState<WechatPushLogItem[]>(() =>
+    loadStorage<WechatPushLogItem[]>(STORAGE_KEYS.WECHAT_PUSH_LOG, []),
+  );
+
+  const appendPushLog = (entry: Omit<WechatPushLogItem, 'id' | 'pushedAt'>) => {
+    const next: WechatPushLogItem[] = [
+      { ...entry, id: `pl_${Date.now().toString(36)}`, pushedAt: Date.now() },
+      ...pushLogs,
+    ].slice(0, 8);
+    setPushLogs(next);
+    saveStorage(STORAGE_KEYS.WECHAT_PUSH_LOG, next);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -120,17 +143,26 @@ export function WechatPublishModal({ open, onClose }: WechatPublishModalProps) {
       });
       if (res.ok) {
         if (res.dryRun && res.checks) {
-          const kb = (res.checks.contentBytes / 1024).toFixed(1);
+          appendPushLog({ title, author, dryRun: true, mediaId: res.mediaId || 'dry_run' });
+          const cleanKb = ((res.checks.cleanContentBytes ?? res.checks.contentBytes) / 1024).toFixed(1);
+          const inlineCount = res.checks.inlineImageCount ?? 0;
+          const inlineText =
+            inlineCount > 0 ? ` · ${inlineCount} 张内联图正式推送时将自动转存微信图床` : '';
           setStatus({
             type: 'ok',
-            text: `预演通过（标题 ${res.checks.titleLength} 字 · 正文 ${kb} KB · ${
+            text: `预演通过（标题 ${res.checks.titleLength} 字 · 纯 HTML ${cleanKb} KB${inlineText} · ${
               res.checks.hasCoverImage ? '已配封面图' : '未配封面图，正式推送前需上传封面'
             }）`,
           });
           showToast('草稿箱预演校验通过');
         } else {
+          appendPushLog({ title, author, dryRun: false, mediaId: res.mediaId || '' });
           markActiveSchedulePublished();
-          setStatus({ type: 'ok', text: `已成功推送到微信公众号草稿箱（media_id: ${res.mediaId}）` });
+          const cdnNote =
+            res.uploadedInlineImages && res.uploadedInlineImages > 0
+              ? `，已自动转存 ${res.uploadedInlineImages} 张正文图`
+              : '';
+          setStatus({ type: 'ok', text: `已成功推送到微信公众号草稿箱（media_id: ${res.mediaId}${cdnNote}）` });
           showToast('已推送至微信草稿箱');
         }
       } else {
@@ -301,6 +333,66 @@ export function WechatPublishModal({ open, onClose }: WechatPublishModalProps) {
             </button>
           </div>
         </div>
+
+        {/* 最近推送记录（便于追踪草稿箱 media_id） */}
+        {pushLogs.length > 0 && (
+          <div className="pt-3 hairline-t space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1.5">
+                <History className="w-3 h-3 text-[#F08A3C]" strokeWidth={1.8} />
+                <span>最近推送记录（{pushLogs.length}）</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPushLogs([]);
+                  saveStorage(STORAGE_KEYS.WECHAT_PUSH_LOG, []);
+                }}
+                className="studio-focus text-zinc-500 hover:text-zinc-200"
+              >
+                清空
+              </button>
+            </div>
+            <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
+              {pushLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="px-2.5 py-2 rounded-xl bg-black/25 border border-white/[0.06] flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${
+                          log.dryRun
+                            ? 'bg-amber-500/15 text-amber-200'
+                            : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {log.dryRun ? '预演' : '正式'}
+                      </span>
+                      <span className="text-zinc-200 truncate">{log.title}</span>
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-500 mt-0.5 truncate">
+                      {formatDateTime(log.pushedAt)} · {log.mediaId}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    title="复制 media_id"
+                    onClick={() =>
+                      void copyText(log.mediaId).then((ok) =>
+                        showToast(ok ? `已复制 media_id: ${log.mediaId}` : '复制失败', !ok),
+                      )
+                    }
+                    className="studio-focus p-1 rounded-lg glass-btn text-zinc-300 hover:text-white shrink-0"
+                  >
+                    <Copy className="w-3 h-3" strokeWidth={1.75} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

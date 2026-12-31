@@ -1,4 +1,4 @@
-import type { Draft, Tone } from '../types';
+import type { CatProfile, Draft, Tone } from '../types';
 
 const TONE_TAGS: Record<Tone, string[]> = {
   science: ['#科学养猫', '#新手养猫', '#猫咪健康', '#养猫避坑', '#养猫攻略'],
@@ -57,15 +57,67 @@ export function buildMomentsCopy(draft: Draft, accountName: string): string {
   return `${lead}\n\n今日更新：《${title}》\n点开全文查看完整避坑清单 — ${accountName || '猫宠创作台'}`;
 }
 
-/** 提取公众号评论区置顶互动语 */
-export function buildPinnedComment(draft: Draft): string {
-  const topic = draft.topic?.trim() || '今天的话题';
-  const promptByTone: Record<Tone, string> = {
-    science: `关于「${topic}」，你家猫咪平时最让你头疼的细节是什么？欢迎在评论区留言（附猫咪月龄/饮食情况），抽空逐条回复。`,
-    story: `读完「${topic}」，你和自家猫咪最难忘的一个瞬间是什么？评论区留下你们的故事，让更多爱猫人一起被治愈。`,
-    roast: `关于「${topic}」，欢迎在评论区晒出你家逆子的离谱战绩，看看谁家主子最费铲屎官。`,
+export interface CommentPackItem {
+  id: 'warm_pin' | 'self_roast' | 'photo_chain';
+  floor: string;
+  roleLabel: string;
+  emotion: 'warm' | 'roast' | 'chain';
+  text: string;
+}
+
+/** 生成「评论区三连控评神评包」：1楼置顶走心暖场 + 2楼作者带头自黑 + 3楼晒猫接龙盖楼 */
+export function buildCommentEngagementPack(
+  draft: Draft,
+  catProfile?: CatProfile | null,
+): CommentPackItem[] {
+  const rawTopic = (draft.topic || draft.titles[draft.selectedTitleIdx] || '今天聊的养猫日常')
+    .replace(/[「」『』]/g, '')
+    .trim();
+  const shortTopic = rawTopic.length > 18 ? `${rawTopic.slice(0, 18)}…` : rawTopic;
+  const catSubject = catProfile
+    ? `我家${catProfile.age}${catProfile.breed}「${catProfile.name}」（平时${catProfile.personality}）`
+    : '我家那只毛孩子';
+  const catNameOnly = catProfile ? `「${catProfile.name}」` : '我家主子';
+
+  const warmByTone: Record<Tone, string> = {
+    science: `置顶补充一句心里话：写这篇「${shortTopic}」不是为了制造养猫焦虑，咱们普通铲屎官不用追求满分，只要每天多花两分钟看看它的精神和饭量，就已经是很棒的家长了。大家有拿不准的小情况可以直接留在下面，看到的都会回～`,
+    story: `置顶留个小彩蛋：其实写到「${shortTopic}」后半段的时候，${catNameOnly}正好跳上桌子窝在我键盘旁边打呼噜。有时候真的觉得，我们在外头受的所有委屈，推开门那一刻都被小猫悄悄接住了。今晚评论区交给你们，讲讲你家小猫最治愈你的瞬间吧。`,
+    roast: `置顶保命声明：虽然正文把「${shortTopic}」吐槽得体无完肤，但刚刚写完它过来拿脑袋蹭了我一下，我已经没出息地去开罐头赔罪了……养猫人的嘴硬大概也就维持三秒钟。`,
   };
-  return promptByTone[draft.tone] || promptByTone.science;
+
+  const roastText = `作者先带头自曝一个槽点：别看我在正文里聊「${shortTopic}」头头是道，前天${catSubject}才刚干出一件大事——凌晨三点半精准起跳踩我肚子跑酷，白天还装作无事发生躺平晒肚皮。来，评论区看看谁家逆子比我家这只更离谱！`;
+
+  const chainText = `评论区开启【晒猫接龙盖楼】：报出「你家猫的名字 + 体重/年龄 + 它干过最出名的一件代表作」，能发图的直接晒图，今晚咱们看看评论区谁家主子最重、谁家戏最多！`;
+
+  return [
+    {
+      id: 'warm_pin',
+      floor: '1楼 · 置顶暖场',
+      roleLabel: '有温度 · 拉近距离',
+      emotion: 'warm',
+      text: warmByTone[draft.tone] || warmByTone.science,
+    },
+    {
+      id: 'self_roast',
+      floor: '2楼 · 带头自黑',
+      roleLabel: '有槽点 · 点燃比惨',
+      emotion: 'roast',
+      text: roastText,
+    },
+    {
+      id: 'photo_chain',
+      floor: '3楼 · 晒猫接龙',
+      roleLabel: '低门槛 · 盖楼促评',
+      emotion: 'chain',
+      text: chainText,
+    },
+  ];
+}
+
+/** 提取评论区置顶与三连互动控评包文本 */
+export function buildPinnedComment(draft: Draft, catProfile?: CatProfile | null): string {
+  const pack = buildCommentEngagementPack(draft, catProfile);
+  return pack.map((item) => `【${item.floor}｜${item.roleLabel}】\n${item.text}`).join('\n\n');
 }
 
 /** 提取 45 秒抖音 / 视频号口播脚本（黄金 3 秒钩子 + 3 个核心要点 + 互动收尾） */

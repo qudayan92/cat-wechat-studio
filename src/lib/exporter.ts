@@ -1,7 +1,17 @@
 import { DEFAULT_FOOTER_CTA } from '../constants';
-import type { Draft, WechatTheme } from '../types';
+import type { CatProfile, Draft, WechatTheme } from '../types';
+import { formatCommentSandboxText } from './commentSimulator';
+import {
+  buildDouyinScript,
+  buildMomentsCopy,
+  buildPinnedComment,
+  buildWeitoutiaoCopy,
+  buildXiaohongshuCopy,
+} from './distribution';
 import { buildCopyHtml, escapeHtml } from './markdown';
 import { formatDate, markdownToPlain } from './text';
+import { buildStoryboardCsv } from './videoStoryboard';
+import { buildZipBytes, dataUrlToBytes, type ZipEntryInput } from './zipBuilder';
 
 function sanitizeFilename(name: string): string {
   return (name || 'cat-wechat-draft')
@@ -136,4 +146,82 @@ export function exportDraftText(draft: Draft, account: string): string {
   const filename = `${sanitizeFilename(title)}.txt`;
   triggerFileDownload(buildPlainTextExport(draft, account), filename, 'text/plain;charset=utf-8');
   return filename;
+}
+
+/** 一键打包全套发布包 (.zip)：正文 (.md/.html/.txt) + 5 渠道分发文案 + 全部已生成配图 */
+export function buildPublishBundleZipBytes(args: {
+  draft: Draft;
+  account: string;
+  footerCta?: string;
+  theme: WechatTheme;
+  catProfile?: CatProfile | null;
+  resolveImage?: (src: string) => string | undefined;
+}): { bytes: Uint8Array; filename: string; fileCount: number } {
+  const { draft, account, catProfile } = args;
+  const title = draft.titles[draft.selectedTitleIdx] || draft.titles[0] || 'cat-post';
+  const base = sanitizeFilename(title);
+
+  const distBundle = [
+    '=== 小红书笔记文案 ===',
+    buildXiaohongshuCopy(draft),
+    '',
+    '=== 朋友圈转发短评 ===',
+    buildMomentsCopy(draft, account),
+    '',
+    '=== 评论区三连控评神评包 ===',
+    buildPinnedComment(draft, catProfile),
+    '',
+    '=== 读者评论心理沙盘与神回复预演 ===',
+    formatCommentSandboxText(draft, catProfile),
+    '',
+    '=== 抖音/视频号 45 秒口播脚本 ===',
+    buildDouyinScript(draft),
+    '',
+    '=== 今日头条/微头条短动态 ===',
+    buildWeitoutiaoCopy(draft),
+  ].join('\n');
+
+  const entries: ZipEntryInput[] = [
+    { name: `${base}.md`, data: buildMarkdownExport(draft, account) },
+    { name: `${base}.html`, data: buildStandaloneHtmlExport(args) },
+    { name: `${base}.txt`, data: buildPlainTextExport(draft, account) },
+    { name: '跨平台分发文案.txt', data: distBundle },
+    { name: '短视频实拍分镜台本.csv', data: buildStoryboardCsv(draft, catProfile) },
+  ];
+
+  draft.imagePrompts.forEach((p, idx) => {
+    if (!p.imageUrl) return;
+    const decoded = dataUrlToBytes(p.imageUrl);
+    if (decoded) {
+      const slotName = sanitizeFilename(p.label || `image-${idx + 1}`);
+      entries.push({ name: `images/0${idx + 1}-${slotName}.${decoded.ext}`, data: decoded.bytes });
+    }
+  });
+
+  return {
+    bytes: buildZipBytes(entries),
+    filename: `${base}-全套发布包.zip`,
+    fileCount: entries.length,
+  };
+}
+
+export function exportPublishBundleZip(args: {
+  draft: Draft;
+  account: string;
+  footerCta?: string;
+  theme: WechatTheme;
+  catProfile?: CatProfile | null;
+  resolveImage?: (src: string) => string | undefined;
+}): { filename: string; fileCount: number } {
+  const { bytes, filename, fileCount } = buildPublishBundleZipBytes(args);
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/zip' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return { filename, fileCount };
 }

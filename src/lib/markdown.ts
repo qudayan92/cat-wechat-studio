@@ -36,6 +36,46 @@ export interface RenderOptions {
 
 const UL_RE = /^[-*]\s+/;
 const OL_RE = /^\d+[.、)]\s*/;
+const TABLE_ROW_RE = /^\|.+\|$/;
+const TABLE_SEP_RE = /^\|[\s:-]+(?:\|[\s:-]+)*\|$/;
+
+function parseTableCells(row: string): string[] {
+  return row
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((c) => c.trim());
+}
+
+function renderMarkdownTable(tableLines: string[], theme: WechatTheme): string {
+  const validRows = tableLines.filter((l) => !TABLE_SEP_RE.test(l));
+  if (validRows.length === 0) return '';
+  const [headerRow, ...bodyRows] = validRows;
+  const headers = parseTableCells(headerRow);
+
+  const thHtml = headers
+    .map(
+      (h) =>
+        `<th style="padding:8px 10px;background:${theme.accentSoft};border:1px solid ${theme.border};font-size:13px;font-weight:700;color:${theme.accent};text-align:left;">${renderInline(h, theme)}</th>`,
+    )
+    .join('');
+
+  const trHtml = bodyRows
+    .map((row) => {
+      const cells = parseTableCells(row);
+      const tds = headers
+        .map(
+          (_, idx) =>
+            `<td style="padding:8px 10px;border:1px solid ${theme.border};font-size:13px;line-height:1.6;color:${theme.text};">${renderInline(cells[idx] || '', theme)}</td>`,
+        )
+        .join('');
+      return `<tr>${tds}</tr>`;
+    })
+    .join('');
+
+  return `<section data-md="table" style="margin:18px 0;overflow-x:auto;"><table style="width:100%;border-collapse:collapse;border-spacing:0;background:#FFFFFF;"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></section>`;
+}
 
 /**
  * 将 Markdown 正文渲染为带内联样式的公众号 HTML。
@@ -45,11 +85,19 @@ export function renderBodyHtml(md: string, theme: WechatTheme, opts: RenderOptio
   const lines = (md || '').replace(/\r\n/g, '\n').split('\n');
   let html = '';
   let list: 'ul' | 'ol' | null = null;
+  let tableBuf: string[] = [];
+  const flushTable = () => {
+    if (tableBuf.length > 0) {
+      html += renderMarkdownTable(tableBuf, theme);
+      tableBuf = [];
+    }
+  };
   const closeList = () => {
     if (list) html += `</${list}>`;
     list = null;
   };
   const openList = (type: 'ul' | 'ol') => {
+    flushTable();
     if (list === type) return;
     closeList();
     const style = type === 'ul' ? 'list-style-type:disc;' : 'list-style-type:decimal;';
@@ -61,8 +109,16 @@ export function renderBodyHtml(md: string, theme: WechatTheme, opts: RenderOptio
     const line = rawLine.trim();
     if (!line) {
       closeList();
+      flushTable();
       continue;
     }
+
+    if (TABLE_ROW_RE.test(line)) {
+      closeList();
+      tableBuf.push(line);
+      continue;
+    }
+    flushTable();
 
     const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
     if (img) {
@@ -115,6 +171,7 @@ export function renderBodyHtml(md: string, theme: WechatTheme, opts: RenderOptio
     html += `<p data-md="p" style="margin:0 0 16px 0;font-size:15px;line-height:1.85;color:${theme.text};letter-spacing:0.2px;text-align:justify;">${renderInline(line, theme)}</p>`;
   }
   closeList();
+  flushTable();
   return html;
 }
 

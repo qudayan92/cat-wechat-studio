@@ -402,6 +402,70 @@ export async function chatCurateHotspots(
   return items.slice(0, 6);
 }
 
+export interface AiEmotionAngleRaw {
+  emotion: 'warm' | 'roast' | 'insight';
+  headline: string;
+  hook: string;
+  psychology: string;
+  commentPrompt: string;
+}
+
+/** 调用 LLM 对单条猫宠实时爆款做深度心理与情绪拆解（治愈温度 / 真实槽点 / 痛点干货） */
+export async function chatDeepDiveEmotionAngles(
+  api: ApiConfig,
+  rawTitle: string,
+  source: string,
+  opts: { signal?: AbortSignal; timeoutMs: number; onUsage?: (u: ReportedUsage) => void },
+): Promise<AiEmotionAngleRaw[]> {
+  const url = joinApiEndpoint(api.endpoint, 'chat/completions');
+  const model = api.model.trim() || DEFAULT_TEXT_MODEL;
+  const data = await requestJson<{
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: OpenAiUsagePayload;
+  }>(url, {
+    method: 'POST',
+    headers: authHeaders(api.key),
+    signal: opts.signal,
+    timeoutMs: opts.timeoutMs,
+    useProxy: api.useProxy,
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是猫宠垂类爆款情绪主编。请把给定的真实猫宠热点拆解为 3 套不同情绪切入方案（warm=治愈温度、roast=真实槽点、insight=痛点干货），必须深入养猫人真实心理、有温度有槽点、拒绝空洞说教和 AI 腔。严格返回 JSON：{"angles":[{"emotion":"warm|roast|insight","headline":"18-28字标题","hook":"开头第一句情绪钩子","psychology":"一句心理洞察","commentPrompt":"文末撬动评论区互动的问题"}]}',
+        },
+        {
+          role: 'user',
+          content: `热点来源：${source}\n原始猫宠爆款标题：${rawTitle}`,
+        },
+      ],
+      temperature: 0.85,
+    }),
+  });
+  emitOpenAiUsage(data?.usage, model, opts.onUsage);
+  const raw = data?.choices?.[0]?.message?.content || '';
+  const parsed = extractJson(raw) as { angles?: unknown };
+  if (!Array.isArray(parsed?.angles)) throw new ApiError('模型未返回有效情绪拆解', { url });
+  const result: AiEmotionAngleRaw[] = parsed.angles
+    .map((entry) => {
+      const r = (entry || {}) as Record<string, unknown>;
+      const e = String(r.emotion || 'warm');
+      const emotion: 'warm' | 'roast' | 'insight' = e === 'roast' || e === 'insight' ? e : 'warm';
+      return {
+        emotion,
+        headline: String(r.headline || '').trim(),
+        hook: String(r.hook || '').trim(),
+        psychology: String(r.psychology || '').trim(),
+        commentPrompt: String(r.commentPrompt || '').trim(),
+      };
+    })
+    .filter((a) => a.headline && a.hook);
+  if (!result.length) throw new ApiError('模型未返回有效情绪拆解条目', { url });
+  return result.slice(0, 3);
+}
+
 /** 调用 LLM 按当前选题、玩法与主角猫咪定制生成抖音兴趣卡「卡面 + 落地页」双结构 JSON */
 export async function chatGenerateDouyinCard(
   api: ApiConfig,

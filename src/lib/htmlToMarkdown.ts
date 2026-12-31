@@ -64,6 +64,20 @@ function blockToMd(el: Element): string[] {
       const t = listItems(el, kind === 'ol');
       return t ? [t] : [];
     }
+    case 'table': {
+      const rows = Array.from(el.querySelectorAll('tr'));
+      if (rows.length === 0) return [];
+      const mdRows: string[] = [];
+      rows.forEach((tr, rIdx) => {
+        const cells = Array.from(tr.querySelectorAll('th, td')).map((c) => oneLine(inlineToMd(c)));
+        if (cells.length === 0) return;
+        mdRows.push(`| ${cells.join(' | ')} |`);
+        if (rIdx === 0) {
+          mdRows.push(`| ${cells.map(() => '---').join(' | ')} |`);
+        }
+      });
+      return mdRows.length > 0 ? [mdRows.join('\n')] : [];
+    }
     case 'img':
       return [`![${el.getAttribute('data-alt') || ''}](${el.getAttribute('data-src') || ''})`];
     case 'hr':

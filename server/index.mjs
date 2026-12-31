@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,7 @@ import {
   GeminiGatewayError,
   generateGeminiNanoBananaImage,
 } from './geminiImageClient.mjs';
+import { fetchLiveHotspots, startHotspotBackgroundPatrol } from './liveHotspots.mjs';
 import { createR2WorkspaceStore, resolveR2Config } from './r2Storage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -150,6 +152,58 @@ async function uploadCoverToWechat(accessToken, coverImage) {
   return data.media_id;
 }
 
+const INLINE_DATA_IMG_RE = /src="(data:image\/([^;"]+);base64,([^"]+))"/gi;
+
+/** 统计正文内联 base64 图片数量并估算转链后正文纯 HTML 体积 */
+function inspectInlineImages(contentHtml) {
+  let count = 0;
+  const cleaned = contentHtml.replace(INLINE_DATA_IMG_RE, () => {
+    count += 1;
+    return 'src="https://mmbiz.qpic.cn/mmbiz_png/placeholder/0"';
+  });
+  return {
+    inlineImageCount: count,
+    cleanContentBytes: Buffer.byteLength(cleaned, 'utf8'),
+  };
+}
+
+/** 将正文中的 data:image/... 自动通过微信 media/uploadimg 上传转链为官方图床 URL（不占用永久素材配额） */
+async function uploadInlineImagesInHtml(accessToken, contentHtml) {
+  const matches = [...contentHtml.matchAll(INLINE_DATA_IMG_RE)];
+  if (matches.length === 0) return { html: contentHtml, uploadedCount: 0 };
+
+  const urlMap = new Map();
+  let uploadedCount = 0;
+  for (const m of matches) {
+    const fullDataUrl = m[1];
+    if (urlMap.has(fullDataUrl)) continue;
+    const rawExt = String(m[2] || 'png').toLowerCase();
+    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+    const buf = Buffer.from(m[3], 'base64');
+    const blob = new Blob([buf], { type: `image/${rawExt}` });
+    const form = new FormData();
+    form.append('media', blob, `inline-${uploadedCount + 1}.${ext}`);
+
+    const uploadUrl = `https://api.weixin.qq.com/cgi-bin/media/uploadimg?access_token=${encodeURIComponent(
+      accessToken,
+    )}`;
+    const res = await fetch(uploadUrl, { method: 'POST', body: form });
+    const data = await res.json();
+    if (data.errcode) {
+      throw new Error(explainWechatError(data.errcode, data.errmsg));
+    }
+    if (!data.url) throw new Error('上传正文内联图片未返回图床 URL');
+    urlMap.set(fullDataUrl, data.url);
+    uploadedCount += 1;
+  }
+
+  const replaced = contentHtml.replace(INLINE_DATA_IMG_RE, (_full, dataUrl) => {
+    const cdnUrl = urlMap.get(dataUrl) || dataUrl;
+    return `src="${cdnUrl}"`;
+  });
+  return { html: replaced, uploadedCount };
+}
+
 function sendJson(res, status, payload) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -285,6 +339,7 @@ export function createApiServer(options = {}) {
         if (!contentHtml) return sendJson(res, 400, { ok: false, error: '文章正文不能为空' });
 
         if (dryRun) {
+          const inlineInfo = inspectInlineImages(contentHtml);
           return sendJson(res, 200, {
             ok: true,
             dryRun: true,
@@ -293,6 +348,8 @@ export function createApiServer(options = {}) {
               titleLength: Array.from(title).length,
               digestLength: Array.from(digest).length,
               contentBytes: Buffer.byteLength(contentHtml, 'utf8'),
+              cleanContentBytes: inlineInfo.cleanContentBytes,
+              inlineImageCount: inlineInfo.inlineImageCount,
               hasCoverImage: Boolean(coverImage),
             },
           });
@@ -311,6 +368,10 @@ export function createApiServer(options = {}) {
 
         const { accessToken } = await getWechatAccessToken(appId, appSecret);
         const thumbMediaId = await uploadCoverToWechat(accessToken, coverImage);
+        const { html: finalContentHtml, uploadedCount: uploadedInlineImages } = await uploadInlineImagesInHtml(
+          accessToken,
+          contentHtml,
+        );
 
         const draftUrl = `https://api.weixin.qq.com/cgi-bin/draft/add?access_token=${encodeURIComponent(accessToken)}`;
         const draftRes = await fetch(draftUrl, {
@@ -322,7 +383,7 @@ export function createApiServer(options = {}) {
                 title,
                 author,
                 digest,
-                content: contentHtml,
+                content: finalContentHtml,
                 thumb_media_id: thumbMediaId,
                 need_open_comment: 1,
                 only_fans_can_comment: 0,
@@ -334,7 +395,12 @@ export function createApiServer(options = {}) {
         if (draftData.errcode) {
           throw new Error(explainWechatError(draftData.errcode, draftData.errmsg));
         }
-        return sendJson(res, 200, { ok: true, dryRun: false, mediaId: draftData.media_id });
+        return sendJson(res, 200, {
+          ok: true,
+          dryRun: false,
+          mediaId: draftData.media_id,
+          uploadedInlineImages,
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/ai/proxy') {
@@ -429,6 +495,58 @@ export function createApiServer(options = {}) {
         });
       }
 
+      if (req.method === 'GET' && pathname === '/api/hotspots/live') {
+        const force = url.searchParams.get('force') === '1';
+        const data = await fetchLiveHotspots({ force });
+        return sendJson(res, 200, data);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/douyin/cli-status') {
+        const candidates = ['interest-card', 'douyin-interest-card', 'dy-interest-card'];
+        let detectedBin = null;
+        for (const cmd of candidates) {
+          try {
+            const lookup = process.platform === 'win32' ? 'where' : 'which';
+            execFileSync(lookup, [cmd], { stdio: 'ignore', timeout: 1500 });
+            detectedBin = cmd;
+            break;
+          } catch {
+            // not installed
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          installed: Boolean(detectedBin),
+          bin: detectedBin,
+          outputDir: path.join(ROOT_DIR, 'data', 'douyin-cards'),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/douyin/save-h5') {
+        const body = await readJsonBody(req);
+        const html = String(body.html || '');
+        if (!html.trim()) {
+          return sendJson(res, 400, { ok: false, error: '缺少要保存的 H5 内容' });
+        }
+        const rawName = String(body.filename || 'douyin-interest-card.html')
+          .replace(/[\\/:*?"<>|\r\n]+/g, '_')
+          .replace(/^\.+/, '')
+          .slice(0, 64);
+        const filename = rawName.endsWith('.html') ? rawName : `${rawName}.html`;
+        const outDir = path.join(ROOT_DIR, 'data', 'douyin-cards');
+        const fullPath = path.join(outDir, filename);
+        if (!memoryWorkspace) {
+          fs.mkdirSync(outDir, { recursive: true });
+          fs.writeFileSync(fullPath, html, 'utf8');
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          filename,
+          filePath: fullPath,
+          bytes: Buffer.byteLength(html, 'utf8'),
+        });
+      }
+
       if (req.method === 'GET' && pathname === '/api/workspace') {
         if (memoryWorkspace) {
           return sendJson(res, 200, { ok: true, exists: Boolean(memorySnapshot), data: memorySnapshot });
@@ -461,6 +579,17 @@ export function createApiServer(options = {}) {
           checklist: Array.isArray(body.checklist) ? body.checklist : [],
           schedule: Array.isArray(body.schedule) ? body.schedule : [],
           snippets: Array.isArray(body.snippets) ? body.snippets : [],
+          catProfiles: Array.isArray(body.catProfiles) ? body.catProfiles : undefined,
+          activeCatId: body.activeCatId === null || typeof body.activeCatId === 'string' ? body.activeCatId : undefined,
+          coStarCatIds: Array.isArray(body.coStarCatIds) ? body.coStarCatIds : undefined,
+          narrativeArc: typeof body.narrativeArc === 'string' ? body.narrativeArc : undefined,
+          useWinningFormula: typeof body.useWinningFormula === 'boolean' ? body.useWinningFormula : undefined,
+          styleSamples: Array.isArray(body.styleSamples) ? body.styleSamples : undefined,
+          activeStyleSampleId:
+            body.activeStyleSampleId === null || typeof body.activeStyleSampleId === 'string'
+              ? body.activeStyleSampleId
+              : undefined,
+          douyinCard: body.douyinCard && typeof body.douyinCard === 'object' ? body.douyinCard : undefined,
         };
         if (memoryWorkspace) {
           memorySnapshot = sanitized;
@@ -490,5 +619,6 @@ if (isMain) {
   const server = createApiServer();
   server.listen(PORT, HOST, () => {
     console.log(`[cat-wechat-studio-api] listening on http://${HOST}:${PORT}`);
+    startHotspotBackgroundPatrol();
   });
 }

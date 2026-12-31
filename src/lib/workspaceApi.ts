@@ -1,4 +1,15 @@
-import type { AccountProfile, CatProfile, ChecklistItem, Draft, SavedTopic, ScheduleItem, SnippetItem } from '../types';
+import type { NarrativeArcId } from './narrativeArcs';
+import type {
+  AccountProfile,
+  CatProfile,
+  ChecklistItem,
+  DouyinCardSpec,
+  Draft,
+  SavedTopic,
+  ScheduleItem,
+  SnippetItem,
+  StyleSample,
+} from '../types';
 
 export interface WorkspaceSnapshot {
   version: number;
@@ -13,6 +24,12 @@ export interface WorkspaceSnapshot {
   snippets?: SnippetItem[];
   catProfiles?: CatProfile[];
   activeCatId?: string | null;
+  coStarCatIds?: string[];
+  narrativeArc?: NarrativeArcId;
+  useWinningFormula?: boolean;
+  styleSamples?: StyleSample[];
+  activeStyleSampleId?: string | null;
+  douyinCard?: DouyinCardSpec;
 }
 
 export function isValidWorkspaceSnapshot(input: unknown): input is WorkspaceSnapshot {

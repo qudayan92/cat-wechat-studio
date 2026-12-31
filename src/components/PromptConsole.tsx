@@ -3,8 +3,10 @@ import { Bookmark, Check, Loader2, Plus, RotateCcw, Shuffle, Square, Terminal, X
 import { DouyinCardEditor } from './DouyinCardEditor';
 import { TONE_META, TONES, TOPIC_TEMPLATES } from '../constants';
 import { copyText } from '../lib/clipboard';
+import { NARRATIVE_ARCS } from '../lib/narrativeArcs';
 import { getDefaultPlatformTones, getPlatformSpec, PLATFORMS } from '../lib/platforms';
 import { buildMasterPrompt } from '../lib/prompt';
+import { extractPersonalWinningFormula } from '../lib/winningFormula';
 import { useStudioStore } from '../store/useStudioStore';
 import type { Tone } from '../types';
 
@@ -22,6 +24,13 @@ export function PromptConsole() {
   const savedTopics = useStudioStore((s) => s.savedTopics);
   const catProfiles = useStudioStore((s) => s.catProfiles);
   const activeCatId = useStudioStore((s) => s.activeCatId);
+  const coStarCatIds = useStudioStore((s) => s.coStarCatIds);
+  const narrativeArc = useStudioStore((s) => s.narrativeArc);
+  const useWinningFormula = useStudioStore((s) => s.useWinningFormula);
+  const schedule = useStudioStore((s) => s.schedule);
+  const styleSamples = useStudioStore((s) => s.styleSamples);
+  const activeStyleSampleId = useStudioStore((s) => s.activeStyleSampleId);
+  const sponsoredBrief = useStudioStore((s) => s.sponsoredBrief);
 
   const setPlatform = useStudioStore((s) => s.setPlatform);
   const setTone = useStudioStore((s) => s.setTone);
@@ -39,13 +48,23 @@ export function PromptConsole() {
   const toggleSaveCurrentTopic = useStudioStore((s) => s.toggleSaveCurrentTopic);
   const deleteSavedTopic = useStudioStore((s) => s.deleteSavedTopic);
   const selectCatProfile = useStudioStore((s) => s.selectCatProfile);
+  const toggleCoStarCat = useStudioStore((s) => s.toggleCoStarCat);
+  const setNarrativeArc = useStudioStore((s) => s.setNarrativeArc);
+  const setUseWinningFormula = useStudioStore((s) => s.setUseWinningFormula);
   const addCatProfile = useStudioStore((s) => s.addCatProfile);
   const deleteCatProfile = useStudioStore((s) => s.deleteCatProfile);
+  const selectStyleSample = useStudioStore((s) => s.selectStyleSample);
+  const addStyleSample = useStudioStore((s) => s.addStyleSample);
+  const deleteStyleSample = useStudioStore((s) => s.deleteStyleSample);
+  const setSponsoredBrief = useStudioStore((s) => s.setSponsoredBrief);
   const showToast = useStudioStore((s) => s.showToast);
 
   const [showSaved, setShowSaved] = useState(false);
   const [manageTones, setManageTones] = useState(false);
   const [manageCats, setManageCats] = useState(false);
+  const [showAdvancedBrief, setShowAdvancedBrief] = useState(false);
+  const [newSampleTitle, setNewSampleTitle] = useState('');
+  const [newSampleExcerpt, setNewSampleExcerpt] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [newCatBreed, setNewCatBreed] = useState('');
   const [newCatAge, setNewCatAge] = useState('');
@@ -97,6 +116,20 @@ export function PromptConsole() {
 
   const spec = getPlatformSpec(platform);
   const activeCat = activeCatId ? catProfiles.find((c) => c.id === activeCatId) || null : null;
+  const coCats = activeCat
+    ? catProfiles.filter((c) => c.id !== activeCat.id && coStarCatIds.includes(c.id))
+    : [];
+  const activeStyle = activeStyleSampleId ? styleSamples.find((s) => s.id === activeStyleSampleId) || null : null;
+  const personalFormula = extractPersonalWinningFormula(schedule);
+
+  const handleAddSampleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    addStyleSample(newSampleTitle, newSampleExcerpt);
+    if (newSampleTitle.trim() && newSampleExcerpt.trim().length >= 20) {
+      setNewSampleTitle('');
+      setNewSampleExcerpt('');
+    }
+  };
 
   const handleCopyPrompt = async () => {
     const ok = await copyText(
@@ -108,6 +141,11 @@ export function PromptConsole() {
         wordCount,
         angle,
         catProfile: activeCat,
+        coCats,
+        narrativeArc,
+        winningFormulaNote: useWinningFormula ? personalFormula.promptNote : undefined,
+        styleSample: activeStyle,
+        sponsoredBrief: sponsoredBrief.enabled ? sponsoredBrief : null,
       }),
     );
     if (ok) {
@@ -347,6 +385,32 @@ export function PromptConsole() {
             })}
           </div>
 
+          {/* F05：多猫家庭关系剧场（当已选主角且存在第2只以上猫咪档案时，支持勾选搭档猫上演同台对手戏） */}
+          {activeCat && catProfiles.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+              <span className="text-zinc-500">多猫同台搭档：</span>
+              {catProfiles
+                .filter((c) => c.id !== activeCat.id)
+                .map((partner) => {
+                  const checked = coStarCatIds.includes(partner.id);
+                  return (
+                    <button
+                      key={partner.id}
+                      type="button"
+                      onClick={() => toggleCoStarCat(partner.id)}
+                      className={`studio-focus micro-press px-2.5 py-0.5 rounded-lg border transition-colors ${
+                        checked
+                          ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200 font-medium'
+                          : 'glass-subcard text-zinc-400 hover:text-zinc-100'
+                      }`}
+                    >
+                      {checked ? `已同台：${partner.name}` : `+ 搭档 ${partner.name}`}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+
           {manageCats && (
             <form
               onSubmit={handleAddCatSubmit}
@@ -519,6 +583,37 @@ export function PromptConsole() {
           )}
         </div>
 
+        {/* F06：6套黄金爆款叙事骨架选择器 */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-400">爆款叙事骨架</span>
+            <span className="text-[11px] text-zinc-500">
+              {NARRATIVE_ARCS.find((a) => a.id === narrativeArc)?.shortTag}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="选择爆款叙事骨架">
+            {NARRATIVE_ARCS.map((arc) => {
+              const active = arc.id === narrativeArc;
+              return (
+                <button
+                  key={arc.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setNarrativeArc(arc.id)}
+                  className={`studio-focus micro-press px-2.5 py-1 rounded-xl text-xs border transition-colors ${
+                    active
+                      ? 'accent-chip-active font-medium'
+                      : 'glass-subcard text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  {arc.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* 字数 & 角度 */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <div>
@@ -574,6 +669,166 @@ export function PromptConsole() {
               })}
             </div>
           </div>
+        </div>
+
+        {/* 高级创作锚点：个人真实文风样本（源头抗朱雀 AI 检测） + 商单软广自然植入 */}
+        <div className="pt-1 border-t border-white/[0.06] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-zinc-400 font-medium">进阶锚点</span>
+              {activeStyle && (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300">
+                  文风：{activeStyle.title}
+                </span>
+              )}
+              {sponsoredBrief.enabled && sponsoredBrief.brand.trim() && (
+                <span className="px-2 py-0.5 rounded-md bg-[#F08A3C]/15 text-[#FAD0AA]">
+                  商单：{sponsoredBrief.brand.trim()}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setUseWinningFormula(!useWinningFormula)}
+                title={personalFormula.summaryText}
+                className={`studio-focus micro-press px-2 py-0.5 rounded-md border transition-colors ${
+                  useWinningFormula
+                    ? 'bg-emerald-500/18 border-emerald-400/35 text-emerald-200 font-medium'
+                    : 'bg-white/[0.04] border-white/[0.08] text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {useWinningFormula
+                  ? `已启用爆款基因${personalFormula.hasData ? ` (${personalFormula.bestPlatformName}·${personalFormula.bestToneLabel})` : ''}`
+                  : '+ 注入历史爆款基因'}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAdvancedBrief((v) => !v)}
+              className={`studio-focus px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                showAdvancedBrief ? 'accent-chip-active' : 'glass-subcard text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              {showAdvancedBrief ? '收起进阶锚点' : '文风样本 / 商单植入'}
+            </button>
+          </div>
+
+          {showAdvancedBrief && (
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/[0.08] space-y-4 panel-enter">
+              {/* 1. 个人真实文风样本库 */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-zinc-200 font-medium">个人真实文风样本（源头降 AI 味）</span>
+                  <span className="text-zinc-500">粘贴你自己的原文片段让 AI 模仿口吻</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => selectStyleSample(null)}
+                    className={`studio-focus px-2.5 py-1 rounded-lg text-[11px] border ${
+                      activeStyleSampleId === null ? 'glass-thumb-active text-white' : 'glass-subcard text-zinc-400'
+                    }`}
+                  >
+                    不启用
+                  </button>
+                  {styleSamples.map((sample) => {
+                    const active = sample.id === activeStyleSampleId;
+                    return (
+                      <div
+                        key={sample.id}
+                        className={`inline-flex items-center rounded-lg border text-[11px] ${
+                          active ? 'accent-chip-active' : 'glass-subcard text-zinc-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => selectStyleSample(sample.id)}
+                          className="studio-focus pl-2.5 pr-1 py-1 whitespace-nowrap"
+                        >
+                          {sample.title}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`删除文风样本 ${sample.title}`}
+                          onClick={() => deleteStyleSample(sample.id)}
+                          className="studio-focus pr-1.5 pl-0.5 py-1 text-zinc-400 hover:text-red-300"
+                        >
+                          <X className="w-3 h-3" strokeWidth={1.8} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <form onSubmit={handleAddSampleSubmit} className="space-y-2">
+                  <input
+                    type="text"
+                    aria-label="文风样本名称"
+                    value={newSampleTitle}
+                    onChange={(e) => setNewSampleTitle(e.target.value)}
+                    placeholder="样本名称（如：我的爆款科普口吻）"
+                    className="studio-focus glass-input w-full px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                  />
+                  <div className="flex gap-2">
+                    <textarea
+                      rows={2}
+                      aria-label="真实原文片段"
+                      value={newSampleExcerpt}
+                      onChange={(e) => setNewSampleExcerpt(e.target.value)}
+                      placeholder="粘贴 100–400 字你自己写过的真实推文段落…"
+                      className="studio-focus glass-input flex-1 px-3 py-1.5 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-500 resize-none"
+                    />
+                    <button
+                      type="submit"
+                      className="studio-focus micro-press glass-cta-primary px-3 py-1.5 rounded-lg text-xs font-medium self-end whitespace-nowrap"
+                    >
+                      保存样本
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              {/* 2. 商单 / 软广自然植入 */}
+              <div className="pt-3 hairline-t space-y-2">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-[11px] font-medium text-zinc-200">开启商单 / 软广自然植入模式</span>
+                  <input
+                    type="checkbox"
+                    aria-label="开启商单自然植入"
+                    checked={sponsoredBrief.enabled}
+                    onChange={(e) => setSponsoredBrief({ enabled: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#F08A3C] cursor-pointer"
+                  />
+                </label>
+                {sponsoredBrief.enabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 panel-enter">
+                    <input
+                      type="text"
+                      aria-label="合作品牌或产品名"
+                      value={sponsoredBrief.brand}
+                      onChange={(e) => setSponsoredBrief({ brand: e.target.value })}
+                      placeholder="品牌/产品名（如：XX 低温烘焙猫粮）"
+                      className="studio-focus glass-input px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                    />
+                    <input
+                      type="text"
+                      aria-label="核心卖点"
+                      value={sponsoredBrief.sellingPoints}
+                      onChange={(e) => setSponsoredBrief({ sellingPoints: e.target.value })}
+                      placeholder="核心卖点（如：单一鸡肉源、不喷油不黑下巴）"
+                      className="studio-focus glass-input px-3 py-1.5 rounded-lg text-xs text-white placeholder:text-zinc-500"
+                    />
+                    <input
+                      type="text"
+                      aria-label="商单引导语"
+                      value={sponsoredBrief.cta || ''}
+                      onChange={(e) => setSponsoredBrief({ cta: e.target.value })}
+                      placeholder="选填：文末自然引导语（如：评论区置顶领试吃装）"
+                      className="studio-focus glass-input sm:col-span-2 px-3 py-1.5 rounded-lg text-xs text-zinc-200 placeholder:text-zinc-500"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 主操作按钮 */}
